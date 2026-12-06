@@ -73,7 +73,8 @@ const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（�
   weather_today: { weather: '多雲', temp_max: 23, temp_min: 17 },   // 還沒記錄時是 null
   collection: { total: 5, week: 2, today: 0, rewards_left: 3, xp_each: 5,
                 by_category: { place: 2, people: 1, food: 1, first: 1, other: 0 } },
-  insight: { id: 'N001', date: '2026-11-29', kind: 'weekly', title: '上週：副本去了兩個新地方', text: '…' }   // 最新一篇 AI 總結或建議，沒有時是 null
+  insight: { id: 'N001', date: '2026-11-29', kind: 'weekly', title: '上週：副本去了兩個新地方', text: '…' },   // 最新一篇教練的總結或建議，沒有時是 null
+  coach_memory: '・早上有曬太陽的日子比較有精神\n・週三晚上最容易漏'   // 教練的長期觀察筆記（多行文字），沒有時是空字串
 }
 ```
 
@@ -93,7 +94,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 | `set_week` | `{ main_quest?, boss_title?, boss_target?, boss_baseline? }` | — |
 | `generate_quests` | `{}`（出現在該有的時段）或 `{ slots: ['morning'] }` | `{ quests: [...], slots: [...] }`，已經有任務的時段不會重複出 |
 | `reroll_quest` | `{ id }` | `{ quest, replaced }`：舊的作廢、換一張新的。換過的不能再換 |
-| `ask_ai` | `{ question? }` 問問題，或 `{ kind: 'weekly' }` 要本週總結 | `{ insight: { id, date, kind, title, text } }`；要等 3 到 10 秒，記得顯示等待狀態 |
+| `ask_ai` | `{ question? }` 問問題，或 `{ kind: 'weekly' }`／`{ kind: 'monthly' }` 要總結 | `{ insight: { id, date, kind, title, text }, memory_updated }`；要等 3 到 15 秒，記得顯示等待狀態 |
+| `set_memory` | `{ text }`（空字串＝清空） | `{ coach_memory }`：使用者自己改寫教練記得的事 |
 
 **現實收藏**不要直接呼叫 `add_collect`，一律用 `LifeApi.collect({ file, note, category, name, quest_id })`（全部選填，但照片和一句話至少要有一個）。
 它會自動縮小照片、問手機定位、帶上時間，並補上天氣與地名；正式模式還會請 AI 看照片取名、分類。
@@ -113,7 +115,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - `LifeEngine.LEVELS`：五階稱號與門檻
 - `LifeEngine.SLOTS`、`LifeEngine.ATTRS`：時段與四維屬性的中文名稱
 - `LifeEngine.CATEGORIES`：收藏分類 `place 地點／people 人／food 吃的／first 第一次／other 其他`
-- `LifeEngine.INSIGHT_KINDS`：`weekly 本週總結／advice AI 的建議`
+- `LifeEngine.INSIGHT_KINDS`：`weekly 本週總結／monthly 月總結／advice 教練的建議／memory 長期觀察筆記`
+  （`state.insights` 裡 `kind === 'memory'` 的列是教練的筆記歷史，**不要**混在總結列表裡顯示）
 - 日期工具：`LifeEngine.util.addDays / diffDays / mondayOf / dayOfWeek / num / hasValue`
 
 ## 3. 畫面結構：底部 4 個分頁
@@ -138,10 +141,15 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
    **週 Boss**（target 圖示）：紅色血條（`hp_pct`），文字「目前 24.5 小時，還要再壓 4.5 小時」；
    `logged` 為 false 顯示「這週還沒回報螢幕時間，週日截圖給 AI 就會扣血」；`defeated` 顯示打倒狀態。
    主線與 Boss 可在這裡開一個小表單修改（`set_week`）。
-4. **AI 的話**（sparkles 圖示）：顯示 `view.insight` 最新一篇的標題與內文（超過 4 行先收合，可展開）。
-   下面一個輸入框「想問什麼？例如：我最近為什麼都起不來」＋「問 AI」按鈕（`ask_ai` 帶 `question`），
-   以及一顆「寫本週總結」（`ask_ai` 帶 `kind: 'weekly'`）。等待時顯示「AI 正在看你的紀錄…」。
-   `insight` 是 null 時顯示「累積幾天紀錄後，AI 會在週日晚上幫你寫總結」。歷史總結可從這裡點進去看全部（`state.insights`，新到舊）。
+4. **教練**（sparkles 圖示）：這是一位會長期記得你的生活教練，不是一次性的聊天機器人，畫面要有「同一個人一直在」的感覺。
+   - 顯示 `view.insight` 最新一篇的標題與內文（超過 4 行先收合，可展開），標示種類與日期（「本週總結　12/13」）。
+   - 一個輸入框「想問什麼？例如：我最近為什麼都起不來」＋「問教練」按鈕（`ask_ai` 帶 `question`）。
+     等待時顯示「教練正在看你的紀錄…」。`result.memory_updated` 為 true 時，回答下方加一行小字「教練把這件事記下來了」。
+   - 「看全部總結」：開一頁列出 `state.insights` 中 `kind` 不是 `memory` 的全部紀錄（新到舊），可用 本週總結／月總結／建議 篩選。
+     頁面上方兩顆按鈕「現在寫本週總結」（`kind: 'weekly'`）、「寫上個月總結」（`kind: 'monthly'`）。
+   - 「教練記得的事」：顯示 `view.coach_memory`（多行文字，照換行顯示）。旁邊有「修改」可直接編輯後存檔（`set_memory`），以及「清空」。
+     說明文字：「這是教練對你的長期觀察，每次寫總結時會自己更新。寫錯的地方你可以直接改。」空的時候：「教練還在認識你，寫過第一次週總結後這裡會有內容。」
+   - `insight` 是 null 時顯示「累積幾天紀錄後，教練會在週日晚上幫你寫第一篇總結」。
    角色卡附近用一行小字顯示今天天氣（`weather_today`：「多雲　17–23°C」），沒資料就不顯示。
 5. **屬性與健康**：四維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun，每個軸標示名稱與數值）；
    今日步數、昨晚睡眠、本週重訓（N / 3）三條進度條。沒資料時顯示「還沒有今天的資料」而不是 0。
@@ -289,7 +297,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - [ ] 收藏：不打字只拍照可以收進圖鑑；拒絕定位也能收；收完出現新卡片畫面；圖鑑的數量與分類即時更新
 - [ ] 收藏：只寫一句話不拍照也能收；沒照片的卡片版型正常
 - [ ] 任務：「換一張」會換出不同的任務，換過的卡片沒有「換一張」；沒任務時「幫我出今天的任務」會出任務
-- [ ] 試玩模式按「問 AI」顯示中文說明而不是壞掉
+- [ ] 試玩模式按「問教練」顯示中文說明而不是壞掉
+- [ ] 「教練記得的事」可以修改、清空，存檔後畫面更新；筆記不會出現在總結列表裡
 - [ ] 足跡圖在試玩資料下畫得出點；點得到每個點
 - [ ] Hevy CSV：選檔後圖表更新；選錯檔案顯示中文錯誤
 - [ ] 圖表按住可看數值；資料不足時顯示說明文字

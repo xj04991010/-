@@ -43,7 +43,8 @@ function boot(now) {
   const pushes = [];
   const triggers = [];
   const files = [];
-  const ai = { calls: [], reply: null, status: 200 };
+  const ai = { calls: [], reply: null, status: 200, searchStatus: 200 };
+  const cache = {};
   const net = { weather: true };
   const clock = { now: now || '2026-12-07T04:00:00Z' }; // 台北 12:00，週一
   const ss = {
@@ -64,6 +65,7 @@ function boot(now) {
     Date: FakeDate, JSON, Math, Object, String, Number, Array, Error, isFinite, parseInt, isNaN,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => ({ alert() {} }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => (k in cache ? cache[k] : null), put: (k, v) => { cache[k] = v; } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ text: t, setMimeType() { return this; } }) },
     Utilities: {
@@ -82,6 +84,7 @@ function boot(now) {
           const body = JSON.parse(opt.payload);
           ai.calls.push({ url, key: opt.headers['x-goog-api-key'], body });
           if (ai.status !== 200) return reply(ai.status, 'err');
+          if (body.tools && ai.searchStatus !== 200) return reply(ai.searchStatus, 'search not allowed');
           const out = typeof ai.reply === 'function' ? ai.reply(body) : ai.reply;
           return reply(200, { candidates: [{ content: { parts: [{ text: typeof out === 'string' ? out : JSON.stringify(out) }] } }] });
         }
@@ -117,7 +120,7 @@ function boot(now) {
   const KEY = 'aaaaaaaabbbbccccddddeeeeeeeeeeee';
   const get = (params) => JSON.parse(sandbox.doGet({ parameter: Object.assign({ key: KEY }, params) }).text);
   const post = (body, raw) => JSON.parse(sandbox.doPost({ parameter: {}, postData: { contents: raw || JSON.stringify(Object.assign({ key: KEY }, body)) } }).text);
-  return { sandbox, sheets, props, pushes, triggers, files, ai, net, clock, get, post };
+  return { sandbox, sheets, props, pushes, triggers, files, ai, net, cache, clock, get, post };
 }
 
 test('還沒 setup、金鑰錯、用 GET 改資料都會被擋', () => {
@@ -373,4 +376,119 @@ test('AI 總結與建議：存進 insights；週日晚上自動寫本週總結�
   const c = app.get({ action: 'context' });
   assert.strictEqual(c.result.weekday, '週日');
   assert.ok(Array.isArray(c.result.recent_quests) && c.result.collection_total === 0);
+});
+
+test('上網搜尋：出任務時帶 Google 搜尋；被拒絕就自動退回不搜尋，之後先不再試；AI_SEARCH=off 可關掉', () => {
+  const app = boot();
+  app.sandbox.setup();
+  app.props.GEMINI_API_KEY = 'gk';
+  app.props.AUTO_QUESTS = 'off';
+  app.ai.reply = { quests: [{ slot: 'explore', title: '去逛北屯兒童公園的週末市集', normal: 'a', hard: 'b', lazy: 'c' }] };
+
+  let r = app.post({ action: 'generate_quests', slots: ['explore'] });
+  assert.strictEqual(r.result.quests[0].source, 'ai');
+  let sent = app.ai.calls[0].body;
+  assert.deepStrictEqual(sent.tools, [{ google_search: {} }]);
+  assert.strictEqual(sent.generationConfig.responseMimeType, undefined);
+  assert.ok(sent.systemInstruction.parts[0].text.includes('你可以上網搜尋'));
+
+  // 這把金鑰不給搜尋：同一次請求自動改成不搜尋，任務照樣出得來
+  const blocked = boot();
+  blocked.sandbox.setup();
+  blocked.props.GEMINI_API_KEY = 'gk';
+  blocked.props.AUTO_QUESTS = 'off';
+  blocked.ai.searchStatus = 403;
+  blocked.ai.reply = { quests: [{ slot: 'explore', title: '走一條沒走過的河堤', normal: 'a', hard: 'b', lazy: 'c' }] };
+  r = blocked.post({ action: 'generate_quests', slots: ['explore'] });
+  assert.strictEqual(r.result.quests[0].title, '走一條沒走過的河堤');
+  assert.strictEqual(blocked.ai.calls.length, 2);
+  assert.ok(blocked.ai.calls[0].body.tools && !blocked.ai.calls[1].body.tools);
+  assert.strictEqual(blocked.ai.calls[1].body.generationConfig.responseMimeType, 'application/json');
+  blocked.post({ action: 'generate_quests', slots: ['morning'] });
+  assert.ok(!blocked.ai.calls[2].body.tools, '被擋過之後先不再帶搜尋');
+  assert.ok(!blocked.ai.calls[2].body.systemInstruction.parts[0].text.includes('你可以上網搜尋'));
+
+  const off = boot();
+  off.sandbox.setup();
+  off.props.GEMINI_API_KEY = 'gk';
+  off.props.AUTO_QUESTS = 'off';
+  off.props.AI_SEARCH = 'off';
+  off.ai.reply = { quests: [{ slot: 'morning', title: '早上去買豆漿', normal: 'a', hard: 'b', lazy: 'c' }] };
+  off.post({ action: 'generate_quests', slots: ['morning'] });
+  assert.ok(!off.ai.calls[0].body.tools);
+});
+
+test('不出太像的任務：跟以前做過的太像會退回請 AI 重出，再像就改用備用題庫', () => {
+  const app = boot('2026-12-08T04:00:00Z'); // 週二 12:00
+  app.sandbox.setup();
+  app.props.GEMINI_API_KEY = 'gk';
+  app.props.AUTO_QUESTS = 'off';
+  app.props.AI_SEARCH = 'off';
+  app.post({ action: 'add_quest', slot: 'morning', title: '去巷口看那棵老榕樹' });
+  app.post({ action: 'complete_quest', id: '#001', tier: 'normal' });
+
+  // 隔天 AI 第一次出了幾乎一樣的，第二次才換方向
+  app.clock.now = '2026-12-09T04:00:00Z';
+  let n = 0;
+  app.ai.reply = (body) => {
+    n += 1;
+    const text = body.contents[0].parts[0].text;
+    if (n === 1) return { quests: [{ slot: 'morning', title: '去巷口看老榕樹', normal: 'a', hard: 'b', lazy: 'c' }] };
+    assert.ok(text.includes('被退回了') && text.includes('去巷口看老榕樹'));
+    return { quests: [{ slot: 'morning', title: '到頂樓看日出方向', normal: 'a', hard: 'b', lazy: 'c' }] };
+  };
+  let r = app.post({ action: 'generate_quests', slots: ['morning'] });
+  assert.deepStrictEqual([r.result.quests[0].title, r.result.quests[0].source, n], ['到頂樓看日出方向', 'ai', 2]);
+  // 給 AI 的資料裡有「以前做過的」清單
+  assert.ok(app.ai.calls[0].body.contents[0].parts[0].text.includes('"done_before":["去巷口看那棵老榕樹"]'));
+
+  // 再隔天 AI 兩次都出很像的 → 用備用題庫
+  app.clock.now = '2026-12-10T04:00:00Z';
+  app.ai.reply = { quests: [{ slot: 'morning', title: '到頂樓看日出的方向', normal: 'a', hard: 'b', lazy: 'c' }] };
+  r = app.post({ action: 'generate_quests', slots: ['morning'] });
+  assert.strictEqual(r.result.quests[0].source, 'pool');
+  assert.notStrictEqual(r.result.quests[0].title, '到頂樓看日出的方向');
+});
+
+test('長期教練：週總結會更新長期觀察筆記，之後每次都帶著它；月總結；自己可以改或清空筆記', () => {
+  const app = boot('2026-12-13T13:05:00Z'); // 週日 21:05
+  app.sandbox.setup();
+  app.props.GEMINI_API_KEY = 'gk';
+  app.props.AUTO_QUESTS = 'off';
+  app.props.LINE_CHANNEL_ACCESS_TOKEN = 'tok';
+  app.props.LINE_USER_ID = 'U123';
+
+  app.ai.reply = { title: '第一週', text: '這週做了三張任務。', memory: '・早上有曬太陽的日子比較有精神\n・週三晚上最容易漏' };
+  app.sandbox.tick();
+  let st = app.get({ action: 'state' });
+  assert.deepStrictEqual(st.state.insights.map((x) => x.kind), ['weekly', 'memory']);
+  assert.strictEqual(st.view.insight.title, '第一週', '畫面上顯示的是總結，不是筆記');
+  assert.ok(st.view.coach_memory.includes('週三晚上最容易漏'));
+
+  // 之後問問題：AI 看得到自己的筆記和上次的總結，並可以多記一句
+  app.ai.reply = { title: '先固定睡覺時間', text: '建議內容', remember: '他說明年想去爬合歡山' };
+  const r = app.post({ action: 'ask_ai', question: '我明年想去爬合歡山，現在該怎麼準備' });
+  const prompt = app.ai.calls[1].body.contents[0].parts[0].text;
+  assert.ok(prompt.includes('週三晚上最容易漏') && prompt.includes('"past_reviews":[{"date":"2026-12-13","kind":"weekly","title":"第一週"'));
+  assert.ok(prompt.includes('"last_30_days"'));
+  assert.strictEqual(r.result.memory_updated, true);
+  assert.ok(r.view.coach_memory.includes('週三晚上最容易漏') && r.view.coach_memory.includes('他說明年想去爬合歡山'));
+
+  // 每月 1 號寫月總結（帶上個月統計），推 LINE
+  app.clock.now = '2027-01-01T01:30:00Z'; // 09:30
+  app.ai.reply = (body) => {
+    const text = body.contents[0].parts[0].text;
+    assert.ok(text.includes('上個月（2026-12）的統計') && text.includes('"from":"2026-12-01","to":"2026-12-31"'));
+    return { title: '十二月', text: '月總結內容', memory: '・新的筆記' };
+  };
+  app.sandbox.tick();
+  app.sandbox.tick();
+  st = app.get({ action: 'state' });
+  assert.strictEqual(st.state.insights.filter((x) => x.kind === 'monthly').length, 1);
+  assert.strictEqual(st.view.coach_memory, '・新的筆記');
+  assert.ok(app.pushes.some((x) => x.body.messages[0].type === 'text' && /十二月/.test(x.body.messages[0].text)));
+
+  // 自己改寫、清空
+  assert.strictEqual(app.post({ action: 'set_memory', text: '・我其實比較喜歡晚上運動' }).view.coach_memory, '・我其實比較喜歡晚上運動');
+  assert.strictEqual(app.post({ action: 'set_memory', text: '' }).view.coach_memory, '');
 });

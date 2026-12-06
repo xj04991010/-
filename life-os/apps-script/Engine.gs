@@ -82,7 +82,9 @@ var LifeEngine = (function () {
   var COLLECT_XP = 5;            // 每收一筆現實收藏的經驗值
   var COLLECT_DAILY_REWARDS = 3; // 每天前 3 筆有經驗值，之後照收但不加經驗
 
-  var INSIGHT_KINDS = { weekly: '本週總結', advice: 'AI 的建議', daily: '今日回顧' };
+  var INSIGHT_KINDS = { weekly: '本週總結', monthly: '月總結', advice: '教練的建議', memory: '長期觀察筆記' };
+  var EMPTY_MEMORY = '（空白）';
+  var SIMILAR_AT = 0.6;          // 標題相似度超過這個數字，就當成「跟以前太像」
 
   var CRIT_STREAK = 3;        // 連勝滿 3 天，經驗值 2 倍
   var WARMUP_MISSES = 3;      // 連漏 3 天，任務降成暖身
@@ -999,7 +1001,108 @@ var LifeEngine = (function () {
     };
     state.insights.push(insight);
     touch(state, 'insights');
-    return { insight: insight };
+
+    // 教練的長期記憶：memory＝整份改寫；remember＝在原本的筆記後面多記一句
+    var memoryUpdated = false;
+    if (kind !== 'memory') {
+      var memory = text(p.memory);
+      var remember = text(p.remember).slice(0, 200);
+      if (!memory && remember) {
+        var old = latestMemory(state);
+        memory = (old ? old + '\n' : '') + '・' + remember;
+        if (memory.length > 1500) memory = memory.slice(memory.length - 1500);
+      }
+      if (memory) {
+        writeMemory(state, ctx, memory);
+        memoryUpdated = true;
+      }
+    }
+    return { insight: insight, memory_updated: memoryUpdated };
+  }
+
+  function latestMemory(state) {
+    for (var i = state.insights.length - 1; i >= 0; i--) {
+      if (state.insights[i].kind === 'memory') {
+        return state.insights[i].text === EMPTY_MEMORY ? '' : text(state.insights[i].text);
+      }
+    }
+    return '';
+  }
+
+  function writeMemory(state, ctx, body) {
+    var maxN = 0;
+    state.insights.forEach(function (x) { maxN = Math.max(maxN, questNo(x.id)); });
+    state.insights.push({
+      id: 'N' + pad(maxN + 1, 3), date: ctx.today, kind: 'memory',
+      title: INSIGHT_KINDS.memory, text: text(body).slice(0, 1500) || EMPTY_MEMORY
+    });
+    touch(state, 'insights');
+  }
+
+  /** 使用者自己改寫（或清空）教練記得的事 */
+  function setMemory(state, ctx, p) {
+    writeMemory(state, ctx, (p || {}).text);
+    return { coach_memory: latestMemory(state) };
+  }
+
+  // ───────────────────────── 防止任務越出越像 ─────────────────────────
+
+  function titleKey(title) {
+    var t = text(title);
+    var cut = t.indexOf('：');
+    if (cut >= 0 && cut <= 6) t = t.slice(cut + 1); // 去掉「北屯副本：」這種開頭
+    return t.replace(/[\s，。、！？!?,.「」『』（）()~～\-—:：]/g, '');
+  }
+
+  /** 兩個標題有多像（0 到 1），看相鄰兩個字的重疊比例 */
+  function similarity(a, b) {
+    a = titleKey(a); b = titleKey(b);
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    function grams(x) {
+      var g = {}; var n = 0;
+      for (var i = 0; i < x.length - 1; i++) { var k = x.substr(i, 2); g[k] = (g[k] || 0) + 1; n++; }
+      return { g: g, n: n };
+    }
+    var A = grams(a), B = grams(b);
+    if (!A.n || !B.n) return 0;
+    var common = 0;
+    Object.keys(A.g).forEach(function (k) { if (B.g[k]) common += Math.min(A.g[k], B.g[k]); });
+    return (2 * common) / (A.n + B.n);
+  }
+
+  function isWorkoutEvening(slot, date) {
+    var d = dayOfWeek(date);
+    return slot === 'evening' && (d === 1 || d === 3 || d === 5);
+  }
+
+  /**
+   * 這個標題是不是跟以前的任務太像？比對範圍：最近 60 天出過的、以及半年內做完的。
+   * 太像就回傳撞到的那個舊標題，否則回空字串。重訓日的晚間任務本來就每次一樣，不檢查。
+   */
+  function similarTo(state, ctx, title, slot, ignoreId) {
+    if (isWorkoutEvening(slot, ctx.today)) return '';
+    var issuedSince = addDays(ctx.today, -60);
+    var doneSince = addDays(ctx.today, -180);
+    for (var i = 0; i < state.quests.length; i++) {
+      var q = state.quests[i];
+      if (q.id === ignoreId || q.slot === 'makeup' || q.slot === 'chore') continue;
+      var inRange = q.date >= issuedSince || (q.status === 'done' && q.date >= doneSince);
+      if (inRange && similarity(title, q.title) >= SIMILAR_AT) return q.title;
+    }
+    return '';
+  }
+
+  /** 檢查 AI 的草稿，回傳太像以前的那幾張：[{ slot, title, like }] */
+  function similarDrafts(state, ctx, drafts) {
+    var out = [];
+    (drafts || []).forEach(function (d) {
+      var slot = normalizeSlot(d && d.slot);
+      if (!slot || !text(d.title)) return;
+      var like = similarTo(state, ctx, d.title, slot);
+      if (like) out.push({ slot: slot, title: text(d.title), like: like });
+    });
+    return out;
   }
 
   // ───────────────────────── 隨機任務 ─────────────────────────
@@ -1110,6 +1213,7 @@ var LifeEngine = (function () {
     slots.forEach(function (slot) {
       var draft = null;
       drafts.forEach(function (d) { if (!draft && normalizeSlot(d && d.slot) === slot) draft = cleanDraft(d, slot); });
+      if (draft && similarTo(state, ctx, draft.title, slot)) draft = null; // 跟以前太像，不收
       var fromAi = !!draft;
       if (!draft) draft = poolDraft(state, ctx, slot);
       made.push(pushQuest(state, {
@@ -1130,9 +1234,11 @@ var LifeEngine = (function () {
     if (q.slot !== 'morning' && q.slot !== 'evening' && q.slot !== 'explore') fail('這種任務不能換');
     if (/reroll/.test(q.source)) fail('這張已經是換過的，就做這張吧');
     var draft = cleanDraft(p.draft, q.slot);
+    if (draft && (draft.title === q.title || similarTo(state, ctx, draft.title, q.slot))) draft = null;
     var fromAi = !!draft;
-    if (!draft || draft.title === q.title) draft = poolDraft(state, ctx, q.slot, q.title);
+    if (!draft) draft = poolDraft(state, ctx, q.slot, q.title);
     q.status = 'void';
+    q.source = (q.source || 'manual') + '-swapped'; // 是被換掉的，不是漏掉的
     var quest = pushQuest(state, {
       date: ctx.today, slot: q.slot, title: draft.title,
       normal: draft.normal || '照著做一次', hard: draft.hard || '多做一輪，或加一點難度', lazy: draft.lazy || '只做 3 分鐘就收工',
@@ -1152,6 +1258,31 @@ var LifeEngine = (function () {
     var since7 = addDays(today, -7);
     var todayRow = null;
     state.metrics.forEach(function (m) { if (m.date === today) todayRow = m; });
+
+    // 以前做完過的任務（不重複，新的在前），讓 AI 知道哪些已經做過
+    var doneBefore = [];
+    var seenTitle = {};
+    for (var i = state.quests.length - 1; i >= 0 && doneBefore.length < 80; i--) {
+      var dq = state.quests[i];
+      if (dq.status !== 'done' || dq.slot === 'makeup' || seenTitle[dq.title]) continue;
+      seenTitle[dq.title] = true;
+      doneBefore.push(dq.title);
+    }
+    // 去過、收藏過的地方
+    var places = [];
+    var seenPlace = {};
+    for (var j = state.collection.length - 1; j >= 0 && places.length < 60; j--) {
+      var c0 = state.collection[j];
+      [c0.name, c0.place].forEach(function (n) {
+        n = text(n);
+        if (n && !seenPlace[n] && (c0.category === 'place' || c0.category === 'food' || n === text(c0.place))) {
+          seenPlace[n] = true;
+          places.push(n);
+        }
+      });
+    }
+    var pastReviews = state.insights.filter(function (x) { return x.kind === 'weekly' || x.kind === 'monthly'; })
+      .slice(-4).map(function (x) { return { date: x.date, kind: x.kind, title: x.title, text: text(x.text).slice(0, 400) }; });
 
     return {
       today: today,
@@ -1173,8 +1304,47 @@ var LifeEngine = (function () {
         return { date: c.date, category: CATEGORIES[c.category].label, name: c.name, place: c.place, note: c.note, weather: c.weather };
       }),
       collection_total: state.collection.length,
-      methods: state.library.map(function (x) { return text(x.title); })
+      methods: state.library.map(function (x) { return text(x.title); }),
+      done_before: doneBefore,
+      places_visited: places,
+      last_30_days: periodStats(state, addDays(today, -30), today),
+      coach_memory: latestMemory(state),
+      past_reviews: pastReviews
     };
+  }
+
+  /** 一段期間的統計數字（給教練看長期變化用） */
+  function periodStats(state, from, to) {
+    var out = {
+      from: from, to: to, quests_given: 0, quests_done: 0,
+      done_by_tier: { lazy: 0, normal: 0, hard: 0 },
+      done_by_slot: { morning: 0, evening: 0, explore: 0, chore: 0 },
+      missed_by_slot: { morning: 0, evening: 0, explore: 0 },
+      collected: 0, workout_days: 0, avg_steps: null, avg_sleep_hours: null, screen_hours_by_week: []
+    };
+    state.quests.forEach(function (q) {
+      if (q.date < from || q.date > to || q.slot === 'makeup' || /-swapped$/.test(q.source)) return;
+      out.quests_given += 1;
+      if (q.status === 'done') {
+        out.quests_done += 1;
+        if (out.done_by_tier[q.chosen_tier] !== undefined) out.done_by_tier[q.chosen_tier] += 1;
+        if (out.done_by_slot[q.slot] !== undefined) out.done_by_slot[q.slot] += 1;
+      } else if (q.status === 'void' && out.missed_by_slot[q.slot] !== undefined) {
+        out.missed_by_slot[q.slot] += 1;
+      }
+    });
+    state.collection.forEach(function (c) { if (c.date >= from && c.date <= to) out.collected += 1; });
+    var steps = 0, stepDays = 0, sleep = 0, sleepDays = 0;
+    state.metrics.forEach(function (m) {
+      if (m.date < from || m.date > to) return;
+      if (hasValue(m.steps)) { steps += num(m.steps); stepDays += 1; }
+      if (hasValue(m.sleep_hours)) { sleep += num(m.sleep_hours); sleepDays += 1; }
+      if (num(m.workout_minutes) > 0) out.workout_days += 1;
+      if (hasValue(m.screen_hours_week)) out.screen_hours_by_week.push(num(m.screen_hours_week));
+    });
+    if (stepDays) out.avg_steps = Math.round(steps / stepDays);
+    if (sleepDays) out.avg_sleep_hours = round1(sleep / sleepDays);
+    return out;
   }
 
   var AI_PERSONA = '使用者住在台中北屯，正在用一套叫 LIFE OS 的系統把空白時間從手機拉回現實：' +
@@ -1182,39 +1352,64 @@ var LifeEngine = (function () {
     '請一律用繁體中文大白話，句子短，不說教、不寫勵志口號。只根據給你的資料說話，資料裡沒有的事不要編。';
 
   /** 出任務用的題目。回傳 { system, user }，外層拿去問 AI。 */
-  function questPrompt(state, ctx, slots, twist) {
+  function questPrompt(state, ctx, slots, twist, opts) {
+    opts = opts || {};
     var slotNames = { morning: 'morning（早起，起床後就能做）', evening: 'evening（晚間 18:30 之後）', explore: 'explore（北屯副本：出門探索）' };
     var system = AI_PERSONA + '\n\n你現在的工作是設計今天的任務。規則：\n' +
       '1. 每張任務三個版本：normal（10 到 20 分鐘做得完）、hard（多做一點或更有挑戰）、lazy（3 分鐘內一定做得到的保底）。\n' +
       '2. 寫到可以直接照做：做什麼、做多久或做幾次、去哪一類地方。\n' +
-      '3. 一定要跟 recent_quests 裡最近做過的不一樣，換地方、換做法、換對象都可以。\n' +
+      '3. 不能跟 recent_quests、done_before 裡的任務重複，也不能只是換句話說。要換地方、換做法、換對象，讓他覺得「這個我沒做過」。' +
+      'explore 任務不要去 places_visited 裡已經去過的地方，除非是去做完全不同的事。\n' +
       '4. 看天氣調整：下雨就改成室內或有遮蔽的做法。\n' +
       '5. 週一、三、五的 evening 固定是重訓日，任務圍繞「去練」本身，不要排動作。\n' +
-      '6. 地名只能用你確定真的存在的台中或北屯地點；不確定就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n' +
+      (opts.search
+        ? '6. 你可以上網搜尋。請搜尋台中北屯與附近現在真的有的地點、小店、步道、市集、展覽或近期活動，挑一個他沒去過的寫進任務，用搜尋到的真實名稱。搜不到合適的就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n'
+        : '6. 地名只能用你確定真的存在的台中或北屯地點；不確定就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n') +
       '7. 不要喝酒、不要花大錢、不要危險的事。可以參考 recent_collection 裡他去過、喜歡的東西來延伸。\n' +
       '8. 只輸出 JSON，不要多餘文字。';
     var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) +
       '\n\n請為這些時段各出一張任務：' + slots.map(function (x) { return slotNames[x] || x; }).join('、') +
       '\n這次抽到的題目牌（至少一張任務要用上，其他可用可不用）：「' + twist + '」' +
+      (opts.avoid && opts.avoid.length
+        ? '\n你剛才出的這些被退回了，因為跟他以前做過的太像，請出完全不同方向的：' + opts.avoid.join('、')
+        : '') +
       '\n\n輸出格式：{"quests":[{"slot":"morning","title":"15 字內的標題","normal":"…","hard":"…","lazy":"…","attr":"body|radius|link|order"}]}';
     return { system: system, user: user };
   }
 
-  /** 總結或建議用的題目。kind：weekly（本週總結）、advice（給建議，可帶 question） */
+  /** 總結或建議用的題目。kind：weekly（本週總結）、monthly（月總結）、advice（給建議，可帶 question） */
   function reviewPrompt(state, ctx, kind, question) {
-    var system = AI_PERSONA + '\n\n你現在是他的朋友兼教練。講話直接、具體，像在聊天。只輸出 JSON，不要多餘文字。';
+    var system = AI_PERSONA + '\n\n你是他長期的生活教練，也是朋友。講話直接、具體，像在聊天。' +
+      'context 裡的 coach_memory 是你自己以前寫下的長期觀察筆記，past_reviews 是你之前寫過的總結，last_30_days 是最近 30 天的統計。' +
+      '要接著以前的觀察往下講，不要每次都像第一次認識他；上次建議過的事，要回頭看他有沒有做到。只輸出 JSON，不要多餘文字。';
+    var memoryAsk = '\n\n另外請更新「長期觀察筆記」（memory 欄位）：這是你以後每次都會讀到的筆記，平常你只看得到最近兩週的原始資料，其他都靠它。' +
+      '以 coach_memory 為基礎，保留還成立的、補上新發現的、刪掉過時的。條列式，300 字以內。' +
+      '內容包含：對他有效的做法、容易讓他漏掉的情況、他喜歡的地方與活動、他提過的長期目標、你上次給的建議。';
     var ask;
+    var format;
     if (kind === 'weekly') {
       ask = '請寫這一週的總結，200 字以內，包含三件事：\n' +
         '① 這週實際做到了什麼（要引用資料裡具體的任務、心得或收藏）\n' +
-        '② 你從資料看出來的一個規律（例如哪個時段最容易漏、睡眠和步數的關係）\n' +
-        '③ 下週只要做的一件具體小事';
+        '② 你從資料看出來的一個規律（例如哪個時段最容易漏、睡眠和步數的關係），或是跟前幾週比有什麼變化\n' +
+        '③ 下週只要做的一件具體小事' + memoryAsk;
+      format = '{"title":"12 字內的標題","text":"內容","memory":"更新後的長期觀察筆記"}';
+    } else if (kind === 'monthly') {
+      var firstOfThisMonth = ctx.today.slice(0, 8) + '01';
+      var lastMonthEnd = addDays(firstOfThisMonth, -1);
+      var lastMonthStart = lastMonthEnd.slice(0, 8) + '01';
+      ask = '上個月（' + lastMonthStart.slice(0, 7) + '）的統計：\n' + JSON.stringify(periodStats(state, lastMonthStart, lastMonthEnd)) +
+        '\n\n請寫上個月的月總結，250 字以內，包含三件事：\n' +
+        '① 整個月看下來的變化（要引用統計數字和你之前的週總結）\n' +
+        '② 做得最穩的一件事，和最常漏掉的一件事\n' +
+        '③ 這個月值得試的一個調整' + memoryAsk;
+      format = '{"title":"12 字內的標題","text":"內容","memory":"更新後的長期觀察筆記"}';
     } else {
       ask = (text(question) ? '他問你：「' + text(question).slice(0, 300) + '」\n' : '他想聽聽你的意見。\n') +
-        '請根據資料給 2 到 3 個今天或這週就能做的具體建議，150 字以內。資料不夠判斷就直接說還看不出來，並告訴他多記錄什麼會有幫助。';
+        '請根據資料給 2 到 3 個今天或這週就能做的具體建議，150 字以內。資料不夠判斷就直接說還看不出來，並告訴他多記錄什麼會有幫助。\n' +
+        '如果他這次說了值得長期記住的事（目標、喜好、限制、生活上的變動），在 remember 欄位用一句話記下來；沒有就留空字串。';
+      format = '{"title":"12 字內的標題","text":"內容","remember":""}';
     }
-    var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) + '\n\n' + ask +
-      '\n\n輸出格式：{"title":"12 字內的標題","text":"內容"}';
+    var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) + '\n\n' + ask + '\n\n輸出格式：' + format;
     return { system: system, user: user };
   }
 
@@ -1325,7 +1520,8 @@ var LifeEngine = (function () {
         if (num(c.xp_awarded) > 0) rewardedToday += 1;
       }
     });
-    var latestInsight = state.insights.length ? state.insights[state.insights.length - 1] : null;
+    var latestInsight = null;
+    state.insights.forEach(function (x) { if (x.kind !== 'memory') latestInsight = x; });
 
     return {
       today: today,
@@ -1362,6 +1558,7 @@ var LifeEngine = (function () {
         xp_each: COLLECT_XP, by_category: byCategory
       },
       insight: latestInsight,
+      coach_memory: latestMemory(state),
       today_quests: todayQuests
     };
   }
@@ -1379,6 +1576,7 @@ var LifeEngine = (function () {
     set_week: setWeek,
     add_collect: addCollect,
     add_insight: addInsight,
+    set_memory: setMemory,
     generate_quests: generateQuests,
     reroll_quest: rerollQuest
   };
@@ -1533,6 +1731,9 @@ var LifeEngine = (function () {
     reviewPrompt: reviewPrompt,
     labelPrompt: labelPrompt,
     parseAiJson: parseAiJson,
+    similarity: similarity,
+    similarDrafts: similarDrafts,
+    periodStats: periodStats,
     util: { toDateStr: toDateStr, addDays: addDays, diffDays: diffDays, dayOfWeek: dayOfWeek, mondayOf: mondayOf, num: num, hasValue: hasValue }
   };
 })();

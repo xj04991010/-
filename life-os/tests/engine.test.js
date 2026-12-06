@@ -332,3 +332,23 @@ test('給 AI 的資料不含照片與座標；AI 回的格式歪掉也救得回�
   assert.strictEqual(E.weatherLabel(63), '下雨');
   assert.strictEqual(E.weatherLabel('abc'), '');
 });
+
+test('相似度：幾乎一樣的標題算太像，不同的不算；重訓日晚間不檢查；被換掉的不算漏', () => {
+  assert.ok(E.similarity('去巷口看那棵老榕樹', '去巷口看老榕樹') >= 0.6);
+  assert.ok(E.similarity('北屯副本：走一條沒走過的路', '走一條沒走過的路') === 1);
+  assert.ok(E.similarity('早起喝水曬太陽', '喝水後到陽台曬太陽') < 0.6);
+  assert.ok(E.similarity('早起喝水曬太陽', '傳訊息約一個人') < 0.2);
+
+  const s = fresh(); // 週一
+  const a = add(s, ctx(), { slot: 'evening', title: '重訓：照 Hevy 課表練' });
+  E.run(s, ctx(), 'complete_quest', { id: a.id, tier: 'normal' });
+  const wed = ctx(E.util.addDays(D, 2), '19:00');
+  assert.deepStrictEqual(E.similarDrafts(s, wed, [{ slot: 'evening', title: '重訓：照 Hevy 課表練' }]), []);
+  const thu = ctx(E.util.addDays(D, 3), '19:00');
+  assert.strictEqual(E.similarDrafts(s, thu, [{ slot: 'evening', title: '重訓：照 Hevy 課表練' }]).length, 1);
+
+  const q = add(s, thu, { slot: 'morning', title: '一張不想做的任務' });
+  E.run(s, thu, 'reroll_quest', { id: q.id });
+  const stats = E.periodStats(s, D, thu.today);
+  assert.deepStrictEqual([stats.quests_given, stats.quests_done, stats.missed_by_slot.morning], [2, 1, 0]);
+});

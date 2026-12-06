@@ -4,6 +4,9 @@
  * 這些都是「加分」功能：任何一個連不上，核心的任務系統照常運作
  * （AI 沒回應就從備用題庫出任務；查不到天氣或地名就留空）。
  *
+ * AI 有三個工作：出每天的任務（可上網搜尋真實地點與活動）、當長期教練寫週／月總結與建議、幫收藏的照片取名。
+ * 教練的「長期記憶」是 insights 表裡 kind=memory 的那幾列：每次寫總結時它會改寫一份新的觀察筆記，之後每次都會讀到。
+ *
  * 隱私提醒：填了 GEMINI_API_KEY 之後，任務紀錄、心得、收藏的文字和你拍的照片會送到 Google 的 Gemini 服務處理。
  * 座標不會送給 AI，只會拿去查天氣（Open-Meteo）和地名（Google 地圖）。
  */
@@ -14,25 +17,50 @@ function aiEnabled_() {
   return !!props_().getProperty('GEMINI_API_KEY');
 }
 
-/** 問 AI 一次，回傳它回的文字。image 可省略：{ mime, base64 } */
-function gemini_(system, user, image) {
+/** 能不能讓 AI 上網搜尋。AI_SEARCH=off 可以關掉；搜尋被拒絕過的話，6 小時內先不再試。 */
+function searchAllowed_() {
+  if (props_().getProperty('AI_SEARCH') === 'off') return false;
+  return !CacheService.getScriptCache().get('ai_search_blocked');
+}
+
+/**
+ * 問 AI 一次，回傳它回的文字。
+ *   image  可省略：{ mime, base64 }
+ *   opts   可省略：{ search: true } 讓 AI 用 Google 搜尋找真實、最新的資料
+ * 帶搜尋的請求如果被拒絕（例如這個金鑰的方案不含搜尋），會自動改成不搜尋再問一次。
+ */
+function gemini_(system, user, image, opts) {
   var p = props_();
   var model = p.getProperty('GEMINI_MODEL') || 'gemini-flash-latest';
   var parts = [{ text: user }];
   if (image) parts.push({ inlineData: { mimeType: image.mime, data: image.base64 } });
+  var useSearch = !!(opts && opts.search);
 
-  var res = UrlFetchApp.fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { 'x-goog-api-key': p.getProperty('GEMINI_API_KEY') },
-      payload: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: parts }],
-        generationConfig: { temperature: 1, responseMimeType: 'application/json' }
-      }),
-      muteHttpExceptions: true
-    });
+  function ask(withSearch) {
+    var body = {
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: parts }],
+      generationConfig: { temperature: 1 }
+    };
+    // 搜尋和「強制 JSON 格式」不一定能同時用，所以搜尋時改靠題目要求它只回 JSON
+    if (withSearch) body.tools = [{ google_search: {} }];
+    else body.generationConfig.responseMimeType = 'application/json';
+    return UrlFetchApp.fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { 'x-goog-api-key': p.getProperty('GEMINI_API_KEY') },
+        payload: JSON.stringify(body),
+        muteHttpExceptions: true
+      });
+  }
+
+  var res = ask(useSearch);
+  if (useSearch && res.getResponseCode() !== 200) {
+    Logger.log('帶搜尋的請求被拒絕（' + res.getResponseCode() + '），改成不搜尋：' + res.getContentText().slice(0, 300));
+    CacheService.getScriptCache().put('ai_search_blocked', '1', 21600);
+    res = ask(false);
+  }
   var code = res.getResponseCode();
   if (code === 429) throw userError_('AI 今天的免費額度用完了，晚點再試');
   if (code !== 200) {
@@ -49,25 +77,43 @@ function gemini_(system, user, image) {
   return out;
 }
 
-/** 請 AI 為指定時段出任務草稿。任何失敗都回空陣列，外層會改用備用題庫。 */
+/**
+ * 請 AI 為指定時段出任務草稿。
+ * 出完會檢查有沒有跟以前做過的太像；太像的退回去請它重出一次（還是太像就交給備用題庫）。
+ * 任何失敗都回空陣列，外層會改用備用題庫。
+ */
 function aiQuestDrafts_(state, ctx, slots) {
   if (!aiEnabled_() || !slots || !slots.length) return [];
   try {
-    var prompt = LifeEngine.questPrompt(state, ctx, slots, LifeEngine.pickTwist());
-    var reply = LifeEngine.parseAiJson(gemini_(prompt.system, prompt.user));
-    return (reply && reply.quests && reply.quests.length) ? reply.quests : [];
+    var search = searchAllowed_();
+    var twist = LifeEngine.pickTwist();
+    var prompt = LifeEngine.questPrompt(state, ctx, slots, twist, { search: search });
+    var reply = LifeEngine.parseAiJson(gemini_(prompt.system, prompt.user, null, { search: search }));
+    var drafts = (reply && reply.quests && reply.quests.length) ? reply.quests : [];
+
+    var tooSimilar = LifeEngine.similarDrafts(state, ctx, drafts);
+    if (tooSimilar.length) {
+      var redo = tooSimilar.map(function (x) { return x.slot; });
+      var again = LifeEngine.questPrompt(state, ctx, redo, LifeEngine.pickTwist(), {
+        search: searchAllowed_(), avoid: tooSimilar.map(function (x) { return x.title; })
+      });
+      var reply2 = LifeEngine.parseAiJson(gemini_(again.system, again.user, null, { search: searchAllowed_() }));
+      var better = (reply2 && reply2.quests) || [];
+      drafts = drafts.filter(function (d) { return redo.indexOf(String(d.slot)) < 0; }).concat(better);
+    }
+    return drafts;
   } catch (err) {
     Logger.log('AI 出任務失敗，改用備用題庫：' + err.message);
     return [];
   }
 }
 
-/** 請 AI 寫總結或建議，回傳 { kind, title, text } */
+/** 請 AI 寫總結或建議，回傳 { kind, title, text, memory, remember }（後兩個是它要長期記住的事） */
 function aiReview_(state, ctx, kind, question) {
   var prompt = LifeEngine.reviewPrompt(state, ctx, kind, question);
   var reply = LifeEngine.parseAiJson(gemini_(prompt.system, prompt.user));
   if (!reply || !reply.text) throw userError_('AI 這次沒有好好回答，請再試一次');
-  return { kind: kind, title: reply.title, text: reply.text };
+  return { kind: kind, title: reply.title, text: reply.text, memory: reply.memory, remember: reply.remember };
 }
 
 /** 週日晚上 9 點後，這週還沒有總結就寫一篇。回傳新寫的那篇（沒寫就回 null）。 */
@@ -81,6 +127,20 @@ function weeklyReview_(state, ctx) {
     return LifeEngine.run(state, ctx, 'add_insight', aiReview_(state, ctx, 'weekly')).insight;
   } catch (err) {
     Logger.log('本週總結失敗：' + err.message);
+    return null;
+  }
+}
+
+/** 每月 1 號早上 9 點後，寫上個月的月總結。回傳新寫的那篇（沒寫就回 null）。 */
+function monthlyReview_(state, ctx) {
+  if (!aiEnabled_()) return null;
+  if (ctx.today.slice(8) !== '01' || ctx.time < '09:00') return null;
+  var done = state.insights.some(function (x) { return x.kind === 'monthly' && x.date >= ctx.today; });
+  if (done) return null;
+  try {
+    return LifeEngine.run(state, ctx, 'add_insight', aiReview_(state, ctx, 'monthly')).insight;
+  } catch (err) {
+    Logger.log('月總結失敗：' + err.message);
     return null;
   }
 }

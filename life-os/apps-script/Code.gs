@@ -15,6 +15,7 @@
  *   GEMINI_API_KEY             （選填）Google AI Studio 的金鑰。填了才有 AI 出任務、AI 總結、照片自動取名
  *   GEMINI_MODEL               （選填）要用的模型，預設 gemini-flash-latest
  *   AUTO_QUESTS                （選填）on＝每天自動出任務；off＝不要自動出。沒填時：有 GEMINI_API_KEY 就自動出
+ *   AI_SEARCH                  （選填）off＝出任務時不要上網搜尋。沒填＝會搜尋（金鑰方案不支援時自動退回不搜尋）
  *   HOME_LAT / HOME_LNG        （選填）記錄每日天氣用的位置，預設台中北屯
  */
 
@@ -118,7 +119,7 @@ function runAction_(state, ctx, action, p) {
   if (action === 'ask_ai') {
     if (!aiEnabled_()) throw userError_('還沒接上 AI：請在 Apps Script 的指令碼屬性填 GEMINI_API_KEY');
     LifeEngine.rollover(state, ctx);
-    var kind = p.kind === 'weekly' ? 'weekly' : 'advice';
+    var kind = (p.kind === 'weekly' || p.kind === 'monthly') ? p.kind : 'advice';
     return LifeEngine.run(state, ctx, 'add_insight', aiReview_(state, ctx, kind, p.question));
   }
 
@@ -173,7 +174,7 @@ function setup() {
  *  - 換日結算、幫直接寫進表的新任務補流水號
  *  - 記錄今天的天氣
  *  - 今天該有任務的時段還沒有任務 → 請 AI 出（AI 沒回應就從備用題庫抽）
- *  - 週日晚上請 AI 寫本週總結
+ *  - 週日晚上請 AI 寫本週總結；每月 1 號寫上個月的月總結；順便更新教練的長期觀察筆記
  *  - 把今天的新任務推到 LINE
  */
 function tick() {
@@ -199,7 +200,7 @@ function tick() {
       }
     }
 
-    var review = weeklyReview_(state, ctx);
+    var review = weeklyReview_(state, ctx) || monthlyReview_(state, ctx);
     saveState_(ss, state);
     pushNewQuests_(state, ctx);
     if (review) lineSend_([{ type: 'text', text: '【' + review.title + '】\n' + review.text }]);
