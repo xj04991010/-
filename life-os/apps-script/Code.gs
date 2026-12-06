@@ -2,8 +2,8 @@
  * LIFE OS — Google Apps Script 後端
  *
  * 掛在存放資料的那份 Google Sheets 上（擴充功能 → Apps Script）。
- * 這個檔案負責：讀寫 5 張工作表、對外的 JSON API、LINE 推播、定時檢查。
- * 遊戲規則都在 Engine.gs（和 web/engine.js 是同一份）。
+ * 這個檔案負責：讀寫 7 張工作表、對外的 JSON API、LINE 推播、定時檢查。
+ * 遊戲規則都在 Engine.gs（和 web/engine.js 是同一份）；AI、天氣、照片在 Ai.gs。
  *
  * 第一次使用：在編輯器上方選 setup 這個函式 → 按「執行」，照畫面授權即可。
  *
@@ -12,9 +12,13 @@
  *   LINE_CHANNEL_ACCESS_TOKEN  （選填）LINE Messaging API 的 Channel access token
  *   LINE_USER_ID               （選填）你自己的 LINE userId（U 開頭那串）
  *   WEB_APP_URL                （選填）手機 Web App 的網址，LINE 卡片的按鈕會打開它
+ *   GEMINI_API_KEY             （選填）Google AI Studio 的金鑰。填了才有 AI 出任務、AI 總結、照片自動取名
+ *   GEMINI_MODEL               （選填）要用的模型，預設 gemini-flash-latest
+ *   AUTO_QUESTS                （選填）on＝每天自動出任務；off＝不要自動出。沒填時：有 GEMINI_API_KEY 就自動出
+ *   HOME_LAT / HOME_LNG        （選填）記錄每日天氣用的位置，預設台中北屯
  */
 
-var TABLES = ['status', 'quests', 'metrics', 'library', 'shop'];
+var TABLES = ['status', 'quests', 'metrics', 'library', 'shop', 'collection', 'insights'];
 var TZ = 'Asia/Taipei';
 var QUIET_BEFORE = '07:00'; // 這個時間之前不做定時檢查，免得半夜跳 LINE
 
@@ -49,7 +53,16 @@ function handle_(action, p, method) {
   if (!key) return { ok: false, error: '還沒初始化：請先在 Apps Script 編輯器執行一次 setup' };
   if (String(p.key || '') !== key) return { ok: false, error: '金鑰不對，請檢查 API_KEY' };
   if (!action) return { ok: false, error: '請帶 action，例如 action=state' };
-  if (method === 'GET' && action !== 'state') return { ok: false, error: '修改資料請用 POST' };
+  if (method === 'GET' && action !== 'state' && action !== 'context') return { ok: false, error: '修改資料請用 POST' };
+
+  // 存照片、查天氣和地名、請 AI 取名都比較慢，先在排隊鎖外面做完
+  if (action === 'add_collect') {
+    try {
+      prepareCollect_(p);
+    } catch (err) {
+      return { ok: false, error: err.userFacing ? err.message : '系統出錯：' + err.message };
+    }
+  }
 
   var lock = LockService.getScriptLock();
   try {
@@ -61,10 +74,10 @@ function handle_(action, p, method) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var state = loadState_(ss);
     var ctx = ctx_();
-    var result = LifeEngine.run(state, ctx, action, p);
+    var result = runAction_(state, ctx, action, p);
     saveState_(ss, state);
     pushNewQuests_(state, ctx);
-    var out = { ok: true, result: result, view: LifeEngine.view(state, ctx) };
+    var out = { ok: true, result: result, view: LifeEngine.view(state, ctx), ai: aiEnabled_() };
     if (!isTrue_(p.compact)) out.state = LifeEngine.publicState(state);
     return out;
   } catch (err) {
@@ -74,9 +87,59 @@ function handle_(action, p, method) {
   }
 }
 
+/** 需要 AI 的動作先在這裡問完 AI，再交給規則引擎；其他動作直接交給引擎 */
+function runAction_(state, ctx, action, p) {
+  if (action === 'context') {
+    LifeEngine.rollover(state, ctx);
+    return LifeEngine.context(state, ctx);
+  }
+
+  if (action === 'generate_quests') {
+    LifeEngine.rollover(state, ctx);
+    var slots = LifeEngine.dueSlots(state, ctx, toList_(p.slots));
+    if (!slots.length) return { quests: [], slots: [] };
+    return LifeEngine.run(state, ctx, action, { slots: slots, drafts: aiQuestDrafts_(state, ctx, slots) });
+  }
+
+  if (action === 'reroll_quest') {
+    LifeEngine.rollover(state, ctx);
+    var no = parseInt((String(p.id || '').match(/\d+/) || ['0'])[0], 10);
+    var target = null;
+    state.quests.forEach(function (q) {
+      if (parseInt(String(q.id).replace(/\D/g, ''), 10) === no) target = q;
+    });
+    var draft = null;
+    if (target && target.status === 'open' && target.date === ctx.today && !/reroll/.test(target.source)) {
+      draft = aiQuestDrafts_(state, ctx, [target.slot])[0] || null;
+    }
+    return LifeEngine.run(state, ctx, action, { id: p.id, draft: draft });
+  }
+
+  if (action === 'ask_ai') {
+    if (!aiEnabled_()) throw userError_('還沒接上 AI：請在 Apps Script 的指令碼屬性填 GEMINI_API_KEY');
+    LifeEngine.rollover(state, ctx);
+    var kind = p.kind === 'weekly' ? 'weekly' : 'advice';
+    return LifeEngine.run(state, ctx, 'add_insight', aiReview_(state, ctx, kind, p.question));
+  }
+
+  return LifeEngine.run(state, ctx, action, p);
+}
+
+function userError_(message) {
+  var e = new Error(message);
+  e.userFacing = true;
+  return e;
+}
+
+function toList_(v) {
+  if (!v) return [];
+  if (Object.prototype.toString.call(v) === '[object Array]') return v;
+  return String(v).split(/[,，\s]+/).filter(function (x) { return x; });
+}
+
 // ───────────────────────── 初始化與定時檢查 ─────────────────────────
 
-/** 第一次使用時手動執行一次：建好 5 張表、產生 API 金鑰、開啟定時檢查。重複執行不會洗掉資料。 */
+/** 第一次使用時手動執行一次：建好 7 張表、產生 API 金鑰、開啟定時檢查。重複執行不會洗掉資料。 */
 function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var state = loadState_(ss);
@@ -84,7 +147,8 @@ function setup() {
   if (!state.library.length) state.library = fresh.library;
   if (!state.shop.length) state.shop = fresh.shop;
   LifeEngine.normalize(state);
-  state._dirty = { status: true, quests: true, metrics: true, library: true, shop: true };
+  state._dirty = {};
+  TABLES.forEach(function (name) { state._dirty[name] = true; });
   saveState_(ss, state);
   formatSheets_(ss);
 
@@ -105,7 +169,12 @@ function setup() {
 }
 
 /**
- * 每 15 分鐘跑一次：換日結算、幫 Gemini 直接寫進表的新任務補流水號，並把今天的新任務推到 LINE。
+ * 每 15 分鐘跑一次：
+ *  - 換日結算、幫直接寫進表的新任務補流水號
+ *  - 記錄今天的天氣
+ *  - 今天該有任務的時段還沒有任務 → 請 AI 出（AI 沒回應就從備用題庫抽）
+ *  - 週日晚上請 AI 寫本週總結
+ *  - 把今天的新任務推到 LINE
  */
 function tick() {
   var ctx = ctx_();
@@ -120,8 +189,22 @@ function tick() {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var state = loadState_(ss);
     LifeEngine.rollover(state, ctx);
+    logDailyWeather_(state, ctx);
+
+    var auto = props_().getProperty('AUTO_QUESTS');
+    if (auto === 'on' || (auto !== 'off' && aiEnabled_())) {
+      var due = LifeEngine.dueSlots(state, ctx);
+      if (due.length) {
+        LifeEngine.run(state, ctx, 'generate_quests', { slots: due, drafts: aiQuestDrafts_(state, ctx, due) });
+      }
+    }
+
+    var review = weeklyReview_(state, ctx);
     saveState_(ss, state);
     pushNewQuests_(state, ctx);
+    if (review) lineSend_([{ type: 'text', text: '【' + review.title + '】\n' + review.text }]);
+  } catch (err) {
+    Logger.log('定時檢查出錯：' + err.message);
   } finally {
     lock.releaseLock();
   }
@@ -177,7 +260,9 @@ function loadState_(ss) {
     quests: readTable_(ss, 'quests'),
     metrics: readTable_(ss, 'metrics'),
     library: readTable_(ss, 'library'),
-    shop: readTable_(ss, 'shop')
+    shop: readTable_(ss, 'shop'),
+    collection: readTable_(ss, 'collection'),
+    insights: readTable_(ss, 'insights')
   };
 }
 
@@ -204,7 +289,10 @@ function readTable_(ss, name) {
     for (var c = 0; c < headers.length; c++) {
       if (!headers[c]) continue;
       var v = values[r][c];
-      if (Object.prototype.toString.call(v) === '[object Date]') v = Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+      if (Object.prototype.toString.call(v) === '[object Date]') {
+        // 試算表會把「20:15」這種文字自動變成 1899 年的時間，這裡轉回來
+        v = Utilities.formatDate(v, tz, v.getFullYear() < 1950 ? 'HH:mm' : 'yyyy-MM-dd');
+      }
       if (v !== '') empty = false;
       obj[headers[c]] = v;
     }
@@ -250,7 +338,7 @@ function writeTable_(ss, name, rows) {
 
 /** 凍結標題列，並把日期與編號欄設成純文字，避免試算表自動改格式 */
 function formatSheets_(ss) {
-  var textColumns = /(^id$|date$|_week$|^last_redeemed$)/;
+  var textColumns = /(^id$|date$|_week$|^last_redeemed$|^time$|^quest_id$|^photo$)/;
   TABLES.forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) return;
@@ -282,7 +370,15 @@ function pushLine_(quests) {
   if (!token || !to) return false;
   var url = p.getProperty('WEB_APP_URL');
 
-  var messages = quests.slice(0, 5).map(function (q) { return questCard_(q, url); });
+  return lineSend_(quests.slice(0, 5).map(function (q) { return questCard_(q, url); }));
+}
+
+/** 送出 LINE 訊息（一次最多 5 則）。沒設定 LINE 就什麼都不做。 */
+function lineSend_(messages) {
+  var p = props_();
+  var token = p.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+  var to = p.getProperty('LINE_USER_ID');
+  if (!token || !to) return false;
   try {
     var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
       method: 'post',

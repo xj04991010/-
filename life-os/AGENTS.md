@@ -7,22 +7,25 @@ LIFE OS 是個人用的「現實升級系統」：把重訓、早起、北屯探
 
 | 部分 | 檔案 | 狀態 |
 |---|---|---|
-| 遊戲規則引擎 | `web/engine.js`（= `apps-script/Engine.gs`） | 完成，有測試 |
+| 遊戲規則引擎（含現實收藏、隨機任務、給 AI 的題目） | `web/engine.js`（= `apps-script/Engine.gs`） | 完成，有測試 |
 | 後端 API | `apps-script/Code.gs` | 完成，有測試 |
-| 前端資料層 | `web/api.js` | 完成 |
+| AI、天氣、地名、照片 | `apps-script/Ai.gs` | 完成，有模擬測試 |
+| 前端資料層（含拍照、定位） | `web/api.js` | 完成 |
 | 圖示 | `web/icons.js`（Lucide） | 完成 |
 | **前端畫面** | `web/index.html`、`web/styles.css`、`web/app.js`、PWA 檔案 | **待製作，規格見 `docs/FRONTEND_BRIEF.md`** |
 
 ## 不能違反的規則
 
-1. **不要改遊戲規則。** `web/engine.js`、`apps-script/Engine.gs`、`apps-script/Code.gs`、`web/api.js` 的行為已經定案。
+1. **不要改遊戲規則。** `web/engine.js`、`apps-script/Engine.gs`、`apps-script/Code.gs`、`apps-script/Ai.gs`、`web/api.js` 的行為已經定案。
    畫面需要的資料如果真的缺，先在回覆裡說明缺什麼，不要自己改規則或在畫面裡重算一套。
 2. `web/engine.js` 和 `apps-script/Engine.gs` 必須一模一樣。若獲准修改引擎，改 `web/engine.js` 後跑 `npm run sync`。
 3. 改完任何東西都要跑 `npm test`，必須全過。
 4. 前端不用框架、不用打包工具、不連外部 CDN：純 HTML＋CSS＋JavaScript，檔案放進 `web/` 就能直接部署成靜態網站。
 5. 畫面上所有文字用**繁體中文大白話**。禁用生硬名詞（例如「同步失敗」要寫成「連不上伺服器，請檢查網路」）。
-6. 範圍只有「總控面板＋任務系統」。不要做重訓紀錄功能（那是 Hevy 的事），不要做多條主線或目標樹。
-7. 金鑰不可寫進程式碼或提交進 git。API 網址與金鑰只存在使用者手機的 localStorage（`web/api.js` 已處理）。
+6. 範圍只有「總控面板＋任務系統＋現實收藏」。不要做重訓紀錄功能（那是 Hevy 的事），不要做多條主線或目標樹。
+   這不是套版軟體：任務由 AI 依當天狀況出題，畫面文案也不要寫死成固定的勵志句子。
+7. 金鑰不可寫進程式碼或提交進 git。API 網址與金鑰只存在使用者手機的 localStorage（`web/api.js` 已處理）；
+   AI 金鑰只放在 Apps Script 的指令碼屬性，前端永遠不直接呼叫 AI。
 
 ## 常用指令
 

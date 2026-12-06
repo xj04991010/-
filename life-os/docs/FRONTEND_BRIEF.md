@@ -26,11 +26,13 @@
 LifeApi.importSettingsFromUrl();          // 開頁時先呼叫一次（支援 ?api=...&key=... 一次帶入設定）
 const res = await LifeApi.load();         // 讀全部資料
 const res = await LifeApi.call(action, payload);   // 執行動作
-// res 一律是 { ok:true, result, view, state } 或 { ok:false, error:'中文原因' }，不會 reject
+const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（見 3.5）
+// res 一律是 { ok:true, result, view, state, ai } 或 { ok:false, error:'中文原因' }，不會 reject
 ```
 
 - `res.view`：畫面要用的整理結果（等級、進度、今日任務…），**直接拿來畫，不要自己重算規則**。
-- `res.state`：5 張表的原始內容 `{ status, quests, metrics, library, shop }`，圖表、圖鑑、方法庫、商店用這個。
+- `res.state`：7 張表的原始內容 `{ status, quests, metrics, library, shop, collection, insights }`，圖表、圖鑑、方法庫、商店用這個。
+- `res.ai`：有沒有接上 AI。false 時「問 AI」相關的入口顯示成停用並說明「連上自己的資料並設定 AI 金鑰後可用」。
 - 每次動作成功後，用回傳的 `view`／`state` 整個重畫，不用再多打一次 `load()`。
 - `LifeApi.isDemo()` 為 true 時是試玩模式（沒填 API 設定，資料在手機本機，內建一份範例資料）。
   畫面頂端要有一條不擋操作的小提示：「試玩模式：資料只存在這支手機」＋「連上我的資料」按鈕（開設定）。
@@ -64,8 +66,14 @@ const res = await LifeApi.call(action, payload);   // 執行動作
     status: 'open',            // 'open' | 'done'
     chosen_tier: '', user_note: '', xp_awarded: 0,
     opens: '05:00', locked: false,   // locked=true 代表時段還沒到（例如晚間任務 18:30 才開）
-    bedsheet: false
-  }]
+    bedsheet: false,
+    source: 'ai',              // 'ai'（AI 出的）｜'pool'（備用題庫）｜'manual'｜'system'｜'ai-reroll'｜'pool-reroll'
+    can_reroll: true           // 可以按「換一張」（每張任務只能換一次）
+  }],
+  weather_today: { weather: '多雲', temp_max: 23, temp_min: 17 },   // 還沒記錄時是 null
+  collection: { total: 5, week: 2, today: 0, rewards_left: 3, xp_each: 5,
+                by_category: { place: 2, people: 1, food: 1, first: 1, other: 0 } },
+  insight: { id: 'N001', date: '2026-11-29', kind: 'weekly', title: '上週：副本去了兩個新地方', text: '…' }   // 最新一篇 AI 總結或建議，沒有時是 null
 }
 ```
 
@@ -83,6 +91,17 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 | `add_reward` | `{ item, cost }` | `{ reward }` |
 | `redeem_reward` | `{ id }` | `{ reward, coins_left }` |
 | `set_week` | `{ main_quest?, boss_title?, boss_target?, boss_baseline? }` | — |
+| `generate_quests` | `{}`（出現在該有的時段）或 `{ slots: ['morning'] }` | `{ quests: [...], slots: [...] }`，已經有任務的時段不會重複出 |
+| `reroll_quest` | `{ id }` | `{ quest, replaced }`：舊的作廢、換一張新的。換過的不能再換 |
+| `ask_ai` | `{ question? }` 問問題，或 `{ kind: 'weekly' }` 要本週總結 | `{ insight: { id, date, kind, title, text } }`；要等 3 到 10 秒，記得顯示等待狀態 |
+
+**現實收藏**不要直接呼叫 `add_collect`，一律用 `LifeApi.collect({ file, note, category, name, quest_id })`（全部選填，但照片和一句話至少要有一個）。
+它會自動縮小照片、問手機定位、帶上時間，並補上天氣與地名；正式模式還會請 AI 看照片取名、分類。
+回傳的 `result` 是 `{ entry, xp, attr, level_up, total, rewards_left }`。整個過程可能要 3 到 10 秒。
+
+`state.collection` 每筆：`{ id:'C001', date, time:'17:30', category, name, note, photo, lat, lng, place:'北屯區 后庄路', weather:'多雲', temp_c:22, quest_id, xp_awarded }`，
+沒有的欄位是空字串。顯示照片用 `LifeApi.photoUrl(entry, 寬度)`（沒照片回空字串），開地圖用 `LifeApi.mapUrl(entry)`（沒座標回空字串）。
+顯示名稱的順序：`name` → `place` → 分類名稱。
 
 **Hevy CSV 匯入**：使用者選檔後，在瀏覽器先用 `LifeEngine.parseHevyCsv(csv文字)` 解析
 （格式不對會丟出帶中文訊息的 Error，直接顯示 `e.message`），再把回傳的 `{ points, lifts, workouts }` 送給 `import_hevy_csv`。
@@ -93,12 +112,15 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - `LifeEngine.TIERS`：`{ lazy:{label:'超懶保底',xp:5,coins:5}, normal:{label:'一般版',xp:10,coins:10}, hard:{label:'進階版',xp:20,coins:20} }`
 - `LifeEngine.LEVELS`：五階稱號與門檻
 - `LifeEngine.SLOTS`、`LifeEngine.ATTRS`：時段與四維屬性的中文名稱
+- `LifeEngine.CATEGORIES`：收藏分類 `place 地點／people 人／food 吃的／first 第一次／other 其他`
+- `LifeEngine.INSIGHT_KINDS`：`weekly 本週總結／advice AI 的建議`
 - 日期工具：`LifeEngine.util.addDays / diffDays / mondayOf / dayOfWeek / num / hasValue`
 
 ## 3. 畫面結構：底部 4 個分頁
 
 底部固定分頁列（拇指好按，至少 56px 高，考慮 iPhone 底部安全區 `env(safe-area-inset-bottom)`）：
 **主面板**（layout-dashboard）、**任務**（list-checks，有未完成任務時顯示數字）、**數據**（chart-line）、**商店**（store）。
+分頁列正中間多一顆凸出的圓形**收藏鈕**（camera 圖示），不是分頁，按了直接開相機（見 3.5）。這是全站最常用的動作，要最好按。
 右上角一個設定鈕（settings）。
 
 ### 3.1 主面板
@@ -116,7 +138,12 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
    **週 Boss**（target 圖示）：紅色血條（`hp_pct`），文字「目前 24.5 小時，還要再壓 4.5 小時」；
    `logged` 為 false 顯示「這週還沒回報螢幕時間，週日截圖給 AI 就會扣血」；`defeated` 顯示打倒狀態。
    主線與 Boss 可在這裡開一個小表單修改（`set_week`）。
-4. **屬性與健康**：四維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun，每個軸標示名稱與數值）；
+4. **AI 的話**（sparkles 圖示）：顯示 `view.insight` 最新一篇的標題與內文（超過 4 行先收合，可展開）。
+   下面一個輸入框「想問什麼？例如：我最近為什麼都起不來」＋「問 AI」按鈕（`ask_ai` 帶 `question`），
+   以及一顆「寫本週總結」（`ask_ai` 帶 `kind: 'weekly'`）。等待時顯示「AI 正在看你的紀錄…」。
+   `insight` 是 null 時顯示「累積幾天紀錄後，AI 會在週日晚上幫你寫總結」。歷史總結可從這裡點進去看全部（`state.insights`，新到舊）。
+   角色卡附近用一行小字顯示今天天氣（`weather_today`：「多雲　17–23°C」），沒資料就不顯示。
+5. **屬性與健康**：四維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun，每個軸標示名稱與數值）；
    今日步數、昨晚睡眠、本週重訓（N / 3）三條進度條。沒資料時顯示「還沒有今天的資料」而不是 0。
 
 ### 3.2 任務
@@ -126,6 +153,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
   一般版 `+10`、進階版 `+20`、超懶保底 `+5`，每個按鈕上要看得到那個版本的具體做法。
 - `crit` 為 true 時，按鈕上的經驗值顯示 2 倍後的數字並標示暴擊。
 - `locked` 的卡片變淡、不能按，顯示「18:30 開放」。
+- `can_reroll` 為 true 的卡片右上角有一顆小的「換一張」（refresh-cw 圖示，`reroll_quest`）。換的時候卡片顯示抽牌中的狀態，換完新卡片要有一個明顯的翻面或替換效果。
+  `source` 是 `ai` 或 `ai-reroll` 時，流水號旁標一個小的 sparkles 圖示，表示這張是 AI 依今天狀況出的。
 - 補考卡（`slot === 'makeup'`）只有一個按鈕。
 - `warmup` 為 true 時：卡片預設只顯示一個大的「暖身版（3 分鐘）」按鈕（送出 tier `lazy`），下面一個小連結「我想做完整版」可展開三個按鈕。
 - 點版本按鈕 → 從底部滑出面板：顯示選的版本與做法、一個**選填**的心得輸入框（提示文字：「想寫就寫一句，空白也可以」）、
@@ -134,7 +163,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
   暴擊時多一個「連勝暴擊 ×2」；`coins_locked` 時改顯示「系統幣先鎖住，清掉補考就入帳」；
   `coins_released > 0` 顯示「補考完成，發還 N 枚系統幣」；`streak_restored` 顯示「連勝接回來了，現在 N 天」；`level_up` 不為 null 時全螢幕升級畫面（新等級＋新稱號，點一下關閉）。
 - 已完成的卡片收到下方「今天已完成」，顯示選的版本、拿到的經驗、心得。
-- 沒任務時：「今天還沒有任務。等 AI 排程送來，或自己加一張。」
+- 完成任務的面板裡多一個選項「順便拍一張收進圖鑑」（camera 圖示）：選了照片就在完成任務後接著呼叫 `LifeApi.collect({ file, note, quest_id })`，心得同時當作收藏的一句話。
+- 沒任務時：「今天還沒有任務。」＋大按鈕「幫我出今天的任務」（`generate_quests`，不帶參數）＋小按鈕「自己加一張」。
 - 頁尾一個「自己加一張任務」按鈕（表單：時段、標題、三個版本的做法，`add_quest`）。
 
 ### 3.3 數據（上方三個子分頁：圖表／現實圖鑑／方法庫）
@@ -158,10 +188,22 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - 資料少於 2 筆：不畫圖，顯示一句話告訴他資料怎麼來（例如「接上 iPhone 捷徑後，這裡會出現每週睡眠」）。
 - 圖表下方另有「手動補數據」按鈕，開表單填步數／睡眠／重訓分鐘／本週螢幕時數（`log_metrics`）。
 
-**現實圖鑑**：時間軸（新到舊）列出 `state.quests` 中 `status === 'done'` 的紀錄。
-- 有寫心得的顯示日期、`#流水號`、標題、心得。只打勾沒寫字的用較小的一行帶過。
-- `slot === 'explore'` 的加上 map-pin 圖示，並可用「只看去過的地方」切換篩選。
-- 空的時候：「完成任務時寫的一句話，會留在這裡。」
+**現實圖鑑**：使用者在現實世界收集到的東西。上方再分三個切換：收藏／足跡／心得。
+
+- **收藏**（預設）：`state.collection` 新到舊排成**照片卡片牆**（兩欄）。
+  - 頂部一行統計：「已收集 N 筆，這週 +M」，以及分類篩選（全部／地點／人／吃的／第一次／其他，顯示各自數量，數量 0 的分類不顯示）。
+  - 有照片的卡片：照片為主，下方疊名稱、日期、天氣與溫度（「多雲 22°C」）、地名。
+  - 沒照片的卡片：用分類圖示＋名稱＋一句話，版型要跟照片卡片並排時也好看（不要留一塊灰色空白）。
+  - 點卡片開詳細：大圖、名稱、一句話、日期時間、天氣、地名、「在地圖上看」（`LifeApi.mapUrl`，沒座標就不顯示）、
+    如果有 `quest_id` 顯示來自哪張任務。
+  - 照片用 `loading="lazy"`；載入失敗時退回沒照片的版型，不要顯示破圖圖示。
+  - 空的時候：「按下面的相機鈕，拍下你今天在現實裡遇到的東西。」
+- **足跡**：把有座標的收藏畫成一張**足跡圖**——手寫 SVG，依經緯度相對位置畫點（不載入地圖圖磚、不用外部地圖服務），
+  同一區域去越多次點越亮或越大；點一個點顯示那筆收藏的名稱與日期。下方列出去過的地名與次數（依 `place` 分組）。
+  少於 2 個有座標的收藏時顯示：「收藏時允許定位，這裡會畫出你踩過的範圍。」
+- **心得**：時間軸（新到舊）列出 `state.quests` 中 `status === 'done'` 的紀錄。
+  有寫心得的顯示日期、`#流水號`、標題、心得；只打勾沒寫字的用較小的一行帶過。
+  空的時候：「完成任務時寫的一句話，會留在這裡。」
 
 **方法庫**：`state.library`（`category, title, how, source`）依分類分組，卡片顯示標題＋一句話做法＋來源。
 頁尾「新增一個方法」表單（`add_method`）。
@@ -174,14 +216,28 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - 點兌換先跳確認（「用 100 枚系統幣兌換『吃一頓好料』？」），成功後扣幣動畫＋提示「兌換成功，去好好享受」。
 - 頁尾「新增獎勵」表單（`add_reward`）。
 
-### 3.5 設定（右上角）
+### 3.5 收藏流程（正中間的相機鈕）
+
+目標：**從按下按鈕到收好，不打字也能完成，10 秒內結束。**
+
+1. 按相機鈕 → 直接開手機相機（`<input type="file" accept="image/*" capture="environment">`）。
+   長按或旁邊的小字「不拍照，只寫一句」可以跳過拍照。
+2. 拍完從底部滑出面板：照片預覽、一個選填的一句話輸入框（「想寫就寫，空白也可以」）、
+   一排選填的分類小按鈕（不選也行，正式模式 AI 會自動分類）、大的「收進圖鑑」按鈕。
+   面板上用小字列出會自動帶上的東西：「時間、位置、天氣會自動記下來」。
+3. 按下「收進圖鑑」→ 呼叫 `LifeApi.collect(...)`。等待期間按鈕停用並顯示「正在收進圖鑑…」（定位＋上傳要幾秒）。
+   第一次使用時瀏覽器會問定位權限；使用者拒絕也要能正常收藏（只是沒有位置和天氣）。
+4. 成功 → 一張**新卡片入手**的結算畫面：照片、AI 取的名稱、分類、天氣、地名，以及 `+5 經驗`（`result.xp` 為 0 時改顯示「今天的收藏經驗已領完，照樣收進圖鑑」）。
+   點一下關閉，或按「去圖鑑看」。`level_up` 不為 null 時接著顯示升級畫面。
+
+### 3.6 設定（右上角）
 
 - 兩個欄位：「API 網址」（Apps Script 的 /exec 網址）與「API 金鑰」（密碼欄位），存檔用 `LifeApi.saveSettings(url, key)` 後重新 `load()`。
 - 「中斷連線，回到試玩模式」（`LifeApi.clearSettings()`）。
 - 試玩模式下多一顆「重置試玩資料」（`LifeApi.resetDemo()`）。
 - 簡短說明如何加到 iPhone 主畫面（Safari → 分享 → 加入主畫面）。
 
-### 3.6 共通狀態
+### 3.7 共通狀態
 
 - 首次載入：骨架畫面或簡單的載入指示，不要白屏。
 - `res.ok === false`：畫面上方跳出提示條顯示 `res.error`，幾秒後自動消失；不要用 `alert()`。
@@ -209,7 +265,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - **圖示**：一律用 `icon('名稱')`（`web/icons.js`，Lucide 1.5px 線條），單色，重點處可加微光。
   可用名稱：`dumbbell compass messages-square sun flame coins target book-open map-pin layout-dashboard list-checks
   chart-line store settings upload plus check x lock zap bed footprints moon triangle-alert gift clock pencil-line
-  circle-check refresh-cw scroll-text`。不要用 emoji 當圖示。
+  circle-check refresh-cw scroll-text camera sparkles cloud-sun image`。不要用 emoji 當圖示。
 - **版面**：手機優先（設計基準 390px 寬），桌機上內容置中、最大寬度約 480px。
   按鈕至少 48px 高。頂部與底部要避開瀏海與 Home 條（`viewport-fit=cover` ＋ `env(safe-area-inset-*)`）。
 - **動效**：只在「回應使用者動作」時使用（結算浮動數字、進度條增長、面板滑出、升級畫面）。
@@ -230,6 +286,11 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - [ ] `streak_hold > 0` 時主面板與補考卡都有提示，清掉補考後連勝數字接回
 - [ ] 把試玩資料的經驗值推過 250 會出現升級畫面
 - [ ] 商店：幣不夠時不能兌換並顯示差額；兌換成功後餘額減少、次數加一
+- [ ] 收藏：不打字只拍照可以收進圖鑑；拒絕定位也能收；收完出現新卡片畫面；圖鑑的數量與分類即時更新
+- [ ] 收藏：只寫一句話不拍照也能收；沒照片的卡片版型正常
+- [ ] 任務：「換一張」會換出不同的任務，換過的卡片沒有「換一張」；沒任務時「幫我出今天的任務」會出任務
+- [ ] 試玩模式按「問 AI」顯示中文說明而不是壞掉
+- [ ] 足跡圖在試玩資料下畫得出點；點得到每個點
 - [ ] Hevy CSV：選檔後圖表更新；選錯檔案顯示中文錯誤
 - [ ] 圖表按住可看數值；資料不足時顯示說明文字
 - [ ] 390×844（iPhone）畫面沒有橫向捲動、文字不被裁切、底部分頁不被 Home 條擋住

@@ -6,8 +6,8 @@
  *   2. apps-script/Engine.gs    → Google Apps Script（正式資料寫進 Google Sheets）
  * 兩份內容必須一模一樣，改完請跑 `npm run sync` 同步。
  *
- * 資料長相：state = { status:{}, quests:[], metrics:[], library:[], shop:[] }
- * 對應 Google Sheets 的 5 張工作表。
+ * 資料長相：state = { status:{}, quests:[], metrics:[], library:[], shop:[], collection:[], insights:[] }
+ * 對應 Google Sheets 的 7 張工作表。
  */
 var LifeEngine = (function () {
   'use strict';
@@ -62,11 +62,27 @@ var LifeEngine = (function () {
       'boss_title', 'boss_baseline', 'boss_target', 'boss_current', 'boss_week', 'boss_defeated',
       'coins_pending', 'miss_streak', 'streak_hold', 'last_active_date', 'last_rollover_date'
     ],
-    quests: ['id', 'date', 'slot', 'title', 'normal', 'hard', 'lazy', 'status', 'chosen_tier', 'user_note', 'xp_awarded', 'attr'],
-    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg'],
+    quests: ['id', 'date', 'slot', 'title', 'normal', 'hard', 'lazy', 'status', 'chosen_tier', 'user_note', 'xp_awarded', 'attr', 'source'],
+    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg', 'weather', 'temp_max', 'temp_min'],
     library: ['category', 'title', 'how', 'source'],
-    shop: ['id', 'item', 'cost', 'redeemed_count', 'last_redeemed']
+    shop: ['id', 'item', 'cost', 'redeemed_count', 'last_redeemed'],
+    collection: ['id', 'date', 'time', 'category', 'name', 'note', 'photo', 'lat', 'lng', 'place', 'weather', 'temp_c', 'quest_id', 'xp_awarded'],
+    insights: ['id', 'date', 'kind', 'title', 'text']
   };
+
+  // 現實收藏的分類。沒選就是「其他」，不強迫分類。
+  var CATEGORIES = {
+    place: { label: '地點', attr: 'radius' },
+    people: { label: '人', attr: 'link' },
+    food: { label: '吃的', attr: 'radius' },
+    first: { label: '第一次', attr: 'radius' },
+    other: { label: '其他', attr: 'radius' }
+  };
+  var CATEGORY_ALIASES = { '地點': 'place', '地方': 'place', '人': 'people', '吃的': 'food', '食物': 'food', '第一次': 'first', '其他': 'other' };
+  var COLLECT_XP = 5;            // 每收一筆現實收藏的經驗值
+  var COLLECT_DAILY_REWARDS = 3; // 每天前 3 筆有經驗值，之後照收但不加經驗
+
+  var INSIGHT_KINDS = { weekly: '本週總結', advice: 'AI 的建議', daily: '今日回顧' };
 
   var CRIT_STREAK = 3;        // 連勝滿 3 天，經驗值 2 倍
   var WARMUP_MISSES = 3;      // 連漏 3 天，任務降成暖身
@@ -200,6 +216,33 @@ var LifeEngine = (function () {
     return 'order';
   }
 
+  function normalizeCategory(v) {
+    var s = text(v).toLowerCase();
+    if (CATEGORIES[s]) return s;
+    if (CATEGORY_ALIASES[s]) return CATEGORY_ALIASES[s];
+    return '';
+  }
+
+  /** 天氣代碼（WMO，Open-Meteo 用的那套）轉成白話 */
+  function weatherLabel(code) {
+    var c = num(code, -1);
+    if (c === 0) return '晴天';
+    if (c === 1) return '大致晴朗';
+    if (c === 2) return '多雲';
+    if (c === 3) return '陰天';
+    if (c === 45 || c === 48) return '起霧';
+    if (c >= 51 && c <= 57) return '毛毛雨';
+    if (c === 61) return '小雨';
+    if (c === 63) return '下雨';
+    if (c === 65 || c === 66 || c === 67) return '大雨';
+    if (c >= 71 && c <= 77) return '下雪';
+    if (c === 80) return '短暫陣雨';
+    if (c === 81 || c === 82) return '陣雨';
+    if (c === 85 || c === 86) return '陣雪';
+    if (c >= 95) return '雷雨';
+    return '';
+  }
+
   function isBedsheetQuest(q) {
     return /床單/.test(text(q.title));
   }
@@ -235,8 +278,8 @@ var LifeEngine = (function () {
 
   /** 全新的空白存檔（正式版第一次建表用） */
   function createInitialState() {
-    var state = { status: defaultStatus(), quests: [], metrics: [], library: defaultLibrary(), shop: defaultShop() };
-    state._dirty = { status: true, quests: true, metrics: true, library: true, shop: true };
+    var state = { status: defaultStatus(), quests: [], metrics: [], library: defaultLibrary(), shop: defaultShop(), collection: [], insights: [] };
+    state._dirty = { status: true, quests: true, metrics: true, library: true, shop: true, collection: true, insights: true };
     return state;
   }
 
@@ -289,6 +332,7 @@ var LifeEngine = (function () {
       q.user_note = text(q.user_note);
       q.xp_awarded = num(q.xp_awarded);
       q.attr = normalizeAttr(q.attr);
+      q.source = text(q.source);
       if (!questNo(q.id)) {
         maxNo += 1;
         q.id = formatQuestId(maxNo);
@@ -324,6 +368,32 @@ var LifeEngine = (function () {
       }
     });
     state.shop = shop;
+
+    // collection（現實收藏）
+    var collection = (state.collection || []).filter(function (c) {
+      return c && (text(c.name) || text(c.note) || text(c.photo));
+    });
+    var maxC = 0;
+    collection.forEach(function (c) { maxC = Math.max(maxC, questNo(c.id)); });
+    collection.forEach(function (c) {
+      c.date = toDateStr(c.date);
+      c.time = text(c.time);
+      c.category = normalizeCategory(c.category) || 'other';
+      c.name = text(c.name); c.note = text(c.note); c.photo = text(c.photo);
+      c.place = text(c.place); c.weather = text(c.weather); c.quest_id = text(c.quest_id);
+      c.xp_awarded = num(c.xp_awarded);
+      if (!questNo(c.id)) {
+        maxC += 1;
+        c.id = 'C' + pad(maxC, 3);
+        touch(state, 'collection');
+      }
+    });
+    state.collection = collection;
+
+    // insights（AI 的總結與建議）
+    var insights = (state.insights || []).filter(function (x) { return x && text(x.text) !== ''; });
+    insights.forEach(function (x) { x.date = toDateStr(x.date); x.kind = text(x.kind) || 'advice'; });
+    state.insights = insights;
 
     return state;
   }
@@ -434,7 +504,7 @@ var LifeEngine = (function () {
       var step = '喝一杯水，走到門口或陽台站 3 分鐘';
       pushQuest(state, {
         date: today, slot: 'makeup', title: '補考：3 分鐘重開機',
-        normal: step, hard: step, lazy: step, attr: 'order'
+        normal: step, hard: step, lazy: step, attr: 'order', source: 'system'
       });
     }
 
@@ -448,7 +518,7 @@ var LifeEngine = (function () {
         normal: '床單拆下來洗，晾好再鋪回去',
         hard: '床單、枕頭套、被套全洗，順便吸一下床墊',
         lazy: '先把床單拆下來丟進洗衣機就好',
-        attr: 'order'
+        attr: 'order', source: 'system'
       });
     }
 
@@ -482,7 +552,8 @@ var LifeEngine = (function () {
       normal: text(p.normal) || '照著做一次',
       hard: text(p.hard) || '多做一輪，或加一點難度',
       lazy: text(p.lazy) || '只做 3 分鐘就收工',
-      attr: normalizeAttr(p.attr)
+      attr: normalizeAttr(p.attr),
+      source: text(p.source) || 'manual'
     });
     return { quest: quest, duplicate: false };
   }
@@ -572,7 +643,7 @@ var LifeEngine = (function () {
     for (var i = 0; i < state.metrics.length; i++) {
       if (state.metrics[i].date === date) return state.metrics[i];
     }
-    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '' };
+    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '', weather: '', temp_max: '', temp_min: '' };
     state.metrics.push(row);
     state.metrics.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     return row;
@@ -593,13 +664,21 @@ var LifeEngine = (function () {
     if (hasValue(p.row_kg)) values.row_kg = round1(num(p.row_kg, NaN));
 
     var keys = Object.keys(values);
-    if (!keys.length) fail('至少要帶一個數字（steps、sleep_hours、workout_minutes、screen_hours_week）');
+    var weather = text(p.weather).slice(0, 20);
+    var temps = {};
+    if (hasValue(p.temp_max) && isFinite(num(p.temp_max, NaN))) temps.temp_max = round1(num(p.temp_max));
+    if (hasValue(p.temp_min) && isFinite(num(p.temp_min, NaN))) temps.temp_min = round1(num(p.temp_min));
+    if (!keys.length && !weather && !Object.keys(temps).length) {
+      fail('至少要帶一個數字（steps、sleep_hours、workout_minutes、screen_hours_week）');
+    }
     keys.forEach(function (k) {
       if (!isFinite(values[k]) || values[k] < 0) fail(k + ' 要是 0 以上的數字');
     });
 
     var row = metricsRow(state, date);
     keys.forEach(function (k) { row[k] = values[k]; });
+    if (weather) row.weather = weather;
+    Object.keys(temps).forEach(function (k) { row[k] = temps[k]; });
     touch(state, 'metrics');
 
     // 螢幕時間會扣週 Boss 的血。週日（或帶 final=true）那筆才算最後結算。
@@ -851,6 +930,320 @@ var LifeEngine = (function () {
     return { reward: reward, coins_left: s.coins };
   }
 
+  // ───────────────────────── 動作：現實收藏 ─────────────────────────
+
+  /**
+   * 收一筆現實收藏。照片、定位、天氣都由外層（前端或 Apps Script）先準備好再傳進來：
+   *   photo  照片代號（正式版是雲端硬碟檔案 ID，試玩版是圖片本身）
+   *   lat/lng、place（地名）、weather、temp_c
+   * 使用者自己只需要拍照，頂多再寫一句話。
+   */
+  function addCollect(state, ctx, p) {
+    p = p || {};
+    var note = text(p.note).slice(0, 500);
+    var photo = text(p.photo);
+    var place = text(p.place).slice(0, 80);
+    var name = text(p.name).slice(0, 60);
+    if (!name && !note && !photo) fail('至少拍一張照，或寫一句話');
+
+    var lat = num(p.lat, NaN);
+    var lng = num(p.lng, NaN);
+    var hasGeo = isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    var category = normalizeCategory(p.category) || 'other';
+    var quest = hasValue(p.quest_id) ? findQuest(state, p.quest_id) : null;
+
+    var maxC = 0;
+    state.collection.forEach(function (c) { maxC = Math.max(maxC, questNo(c.id)); });
+    var rewardedToday = state.collection.filter(function (c) {
+      return c.date === ctx.today && num(c.xp_awarded) > 0;
+    }).length;
+    var xp = rewardedToday < COLLECT_DAILY_REWARDS ? COLLECT_XP : 0;
+
+    var entry = {
+      id: 'C' + pad(maxC + 1, 3), date: ctx.today, time: ctx.time || '',
+      category: category, name: name, note: note, photo: photo,
+      lat: hasGeo ? Math.round(lat * 100000) / 100000 : '',
+      lng: hasGeo ? Math.round(lng * 100000) / 100000 : '',
+      place: place, weather: text(p.weather).slice(0, 20),
+      temp_c: hasValue(p.temp_c) && isFinite(num(p.temp_c, NaN)) ? round1(num(p.temp_c)) : '',
+      quest_id: quest ? quest.id : '', xp_awarded: xp
+    };
+    state.collection.push(entry);
+    touch(state, 'collection');
+
+    var levelUp = null;
+    var attr = CATEGORIES[category].attr;
+    if (xp > 0) {
+      state.status[attr] += 1;
+      levelUp = addXp(state, xp);
+    }
+    return {
+      entry: entry, xp: xp, attr: xp > 0 ? attr : '', level_up: levelUp,
+      total: state.collection.length,
+      rewards_left: Math.max(0, COLLECT_DAILY_REWARDS - rewardedToday - (xp > 0 ? 1 : 0))
+    };
+  }
+
+  // ───────────────────────── 動作：AI 的總結與建議 ─────────────────────────
+
+  function addInsight(state, ctx, p) {
+    p = p || {};
+    var body = text(p.text).slice(0, 2000);
+    if (!body) fail('總結內容是空的');
+    var kind = INSIGHT_KINDS[text(p.kind)] ? text(p.kind) : 'advice';
+    var maxN = 0;
+    state.insights.forEach(function (x) { maxN = Math.max(maxN, questNo(x.id)); });
+    var insight = {
+      id: 'N' + pad(maxN + 1, 3), date: ctx.today, kind: kind,
+      title: text(p.title).slice(0, 60) || INSIGHT_KINDS[kind], text: body
+    };
+    state.insights.push(insight);
+    touch(state, 'insights');
+    return { insight: insight };
+  }
+
+  // ───────────────────────── 隨機任務 ─────────────────────────
+
+  // 每次出題隨機抽一張「題目牌」交給 AI，確保同樣的資料也會出不一樣的任務
+  var TWISTS = [
+    '往平常不會走的方向走', '找一個有水的地方', '找一個可以坐下來五分鐘的地方', '跟一個陌生人講到話',
+    '全程用走的', '找一樣綠色的東西', '進一間沒進過的小店', '找一個比較高、看得遠的地方',
+    '順路把一件拖很久的小事做掉', '帶一樣小東西回家', '只帶鑰匙和手機出門', '找三扇長得不一樣的門',
+    '去一個聽得到鳥叫的地方', '找一條名字沒聽過的路', '找一個有長椅的地方', '跟著紅綠燈走：綠燈直走、紅燈右轉',
+    '找一個有老東西的地方（老店、老樹、老房子）', '去問一個人一個問題', '找一個室內也能待的地方', '挑戰比上次再遠一點'
+  ];
+
+  function pickTwist(rand) {
+    return TWISTS[Math.floor((rand || Math.random)() * TWISTS.length) % TWISTS.length];
+  }
+
+  // 沒接 AI（或 AI 沒回應）時用的備用題庫，確保每天一定有任務
+  var POOL = {
+    morning: [
+      ['早起喝水曬太陽', '喝一杯水，到陽台或樓下曬 10 分鐘', '喝水後出門走 15 分鐘再回來', '喝一杯水，在窗邊站 3 分鐘', 'order'],
+      ['起床先動一動', '喝水後做 5 分鐘伸展', '喝水後下樓快走一圈', '喝一杯水，原地伸個懶腰', 'body'],
+      ['手機晚點再滑', '起床後 20 分鐘不碰手機，先喝水洗臉', '起床後 40 分鐘不碰手機，出門買早餐', '先喝完一杯水再拿手機', 'order'],
+      ['出門買早餐', '走路去買早餐，路上曬太陽', '走去一間沒吃過的早餐店', '喝一杯水，走到門口看一下天空', 'radius']
+    ],
+    workout: [
+      ['重訓：照 Hevy 課表練', '照課表練完', '練完再加一組主項', '到健身房做一組暖身就能走', 'body']
+    ],
+    evening: [
+      ['不喝酒的線下接觸', '找一個人當面聊 5 分鐘', '約人吃飯或一起運動', '跟店員或鄰居多講一句話', 'link'],
+      ['晚餐後出門走走', '飯後在附近走 15 分鐘，不戴耳機', '走到一個沒去過的路口再回來', '下樓走到巷口再回來', 'radius'],
+      ['整理一個小角落', '挑一個桌面或抽屜整理 10 分鐘', '整理完順便丟掉三樣不要的東西', '把桌上的杯子和垃圾收走', 'order'],
+      ['傳訊息約一個人', '傳訊息給一位朋友，約這週見面', '直接打電話約，並訂好時間地點', '回一則拖很久沒回的訊息', 'link']
+    ],
+    explore: [
+      ['北屯副本：走一條沒走過的路', '挑一條沒走過的路，走 20 分鐘', '走到底，在終點附近找地方坐下來吃點東西', '走到最近一條沒走過的巷子再回來', 'radius'],
+      ['北屯副本：找一間沒去過的店', '進一間沒去過的店逛 10 分鐘', '在那間店消費，跟店員聊一句', '走到店門口拍一張照', 'radius'],
+      ['北屯副本：找一個公園', '去一個沒去過的公園待 20 分鐘', '在公園走完一整圈，找一個人打招呼', '走到離家最近的綠地站 3 分鐘', 'radius'],
+      ['北屯副本：往高處走', '找一個看得遠的地方（步道、天橋、頂樓）', '去大坑挑一條步道走一段', '找最近的天橋走上去看一下', 'radius'],
+      ['北屯副本：傳統市場', '逛一圈市場，買一樣沒買過的東西', '跟攤販問一樣東西怎麼煮', '走到市場口拍一張照', 'link'],
+      ['北屯副本：騎到沒去過的方向', '挑一個方向騎 15 分鐘，停下來走 10 分鐘', '停下來的地方找一間店坐一下', '騎到下一個沒去過的路口就回頭', 'radius']
+    ]
+  };
+
+  function poolFor(slot, date) {
+    if (slot === 'evening') {
+      var d = dayOfWeek(date);
+      return (d === 1 || d === 3 || d === 5) ? POOL.workout : POOL.evening;
+    }
+    return POOL[slot] || POOL.morning;
+  }
+
+  /** 從備用題庫抽一張，盡量不跟最近 7 天重複 */
+  function poolDraft(state, ctx, slot, avoidTitle) {
+    var rand = ctx.rand || Math.random;
+    var list = poolFor(slot, ctx.today);
+    var recent = {};
+    var since = addDays(ctx.today, -7);
+    state.quests.forEach(function (q) { if (q.date >= since) recent[q.title] = true; });
+    if (avoidTitle) recent[avoidTitle] = true;
+    var fresh = list.filter(function (x) { return !recent[x[0]]; });
+    if (!fresh.length) fresh = list.filter(function (x) { return x[0] !== avoidTitle; });
+    if (!fresh.length) fresh = list;
+    var x = fresh[Math.floor(rand() * fresh.length) % fresh.length];
+    return { slot: slot, title: x[0], normal: x[1], hard: x[2], lazy: x[3], attr: x[4] };
+  }
+
+  /** 現在這個時間點，今天還缺哪些時段的任務（早起、晚間 18:30 後、週末的北屯副本） */
+  function dueSlots(state, ctx, wanted) {
+    var time = ctx.time || '23:59';
+    var slots = wanted && wanted.length ? wanted : ['morning', 'evening', 'explore'];
+    var d = dayOfWeek(ctx.today);
+    var out = [];
+    slots.forEach(function (raw) {
+      var slot = normalizeSlot(raw);
+      if (slot !== 'morning' && slot !== 'evening' && slot !== 'explore') return;
+      if (out.indexOf(slot) >= 0) return;
+      if (!(wanted && wanted.length)) {
+        if (time < SLOTS[slot].opens) return;
+        if (slot === 'explore' && d !== 0 && d !== 6) return;
+      }
+      var exists = state.quests.some(function (q) {
+        return q.date === ctx.today && q.slot === slot && q.status !== 'void';
+      });
+      if (!exists) out.push(slot);
+    });
+    return out;
+  }
+
+  function cleanDraft(d, slot) {
+    if (!d || !text(d.title)) return null;
+    return {
+      slot: slot, title: text(d.title).slice(0, 40),
+      normal: text(d.normal).slice(0, 120), hard: text(d.hard).slice(0, 120), lazy: text(d.lazy).slice(0, 120),
+      attr: normalizeAttr(d.attr)
+    };
+  }
+
+  /**
+   * 幫今天還缺的時段出任務。p.drafts 是 AI 寫好的草稿（每個時段一張）；
+   * 沒有草稿的時段就從備用題庫抽。已經有任務的時段不會重複出。
+   */
+  function generateQuests(state, ctx, p) {
+    p = p || {};
+    var slots = dueSlots(state, ctx, p.slots);
+    var drafts = p.drafts || [];
+    var made = [];
+    slots.forEach(function (slot) {
+      var draft = null;
+      drafts.forEach(function (d) { if (!draft && normalizeSlot(d && d.slot) === slot) draft = cleanDraft(d, slot); });
+      var fromAi = !!draft;
+      if (!draft) draft = poolDraft(state, ctx, slot);
+      made.push(pushQuest(state, {
+        date: ctx.today, slot: slot, title: draft.title,
+        normal: draft.normal || '照著做一次', hard: draft.hard || '多做一輪，或加一點難度', lazy: draft.lazy || '只做 3 分鐘就收工',
+        attr: draft.attr, source: fromAi ? 'ai' : 'pool'
+      }));
+    });
+    return { quests: made, slots: slots };
+  }
+
+  /** 不喜歡這張？換一張。每張任務只能換一次，換來的不能再換。 */
+  function rerollQuest(state, ctx, p) {
+    p = p || {};
+    var q = findQuest(state, p.id);
+    if (!q) fail('找不到任務 ' + text(p.id));
+    if (q.status !== 'open' || q.date !== ctx.today) fail(q.id + ' 已經結算或過期，不能換');
+    if (q.slot !== 'morning' && q.slot !== 'evening' && q.slot !== 'explore') fail('這種任務不能換');
+    if (/reroll/.test(q.source)) fail('這張已經是換過的，就做這張吧');
+    var draft = cleanDraft(p.draft, q.slot);
+    var fromAi = !!draft;
+    if (!draft || draft.title === q.title) draft = poolDraft(state, ctx, q.slot, q.title);
+    q.status = 'void';
+    var quest = pushQuest(state, {
+      date: ctx.today, slot: q.slot, title: draft.title,
+      normal: draft.normal || '照著做一次', hard: draft.hard || '多做一輪，或加一點難度', lazy: draft.lazy || '只做 3 分鐘就收工',
+      attr: draft.attr, source: (fromAi ? 'ai' : 'pool') + '-reroll'
+    });
+    return { quest: quest, replaced: q.id };
+  }
+
+  // ───────────────────────── 給 AI 看的資料與題目 ─────────────────────────
+
+  /** 把目前狀況濃縮成一小包資料，給 AI 出任務、寫總結用（不含照片與座標） */
+  function context(state, ctx) {
+    var s = state.status;
+    var today = ctx.today;
+    var dayNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+    var since14 = addDays(today, -14);
+    var since7 = addDays(today, -7);
+    var todayRow = null;
+    state.metrics.forEach(function (m) { if (m.date === today) todayRow = m; });
+
+    return {
+      today: today,
+      weekday: dayNames[dayOfWeek(today)],
+      time: ctx.time || '',
+      weather_today: todayRow && text(todayRow.weather)
+        ? { weather: todayRow.weather, temp_max: todayRow.temp_max, temp_min: todayRow.temp_min } : null,
+      level: s.level, title: s.title, streak: s.streak, miss_streak: s.miss_streak,
+      attrs: { '體魄': s.body, '半徑': s.radius, '連結': s.link, '秩序': s.order },
+      main_quest: s.main_quest,
+      boss: hasValue(s.boss_target) ? { title: s.boss_title, target_hours: num(s.boss_target), current_hours: hasValue(s.boss_current) ? num(s.boss_current) : null } : null,
+      recent_quests: state.quests.filter(function (q) { return q.date >= since14 && q.date <= today; }).map(function (q) {
+        return { date: q.date, slot: q.slot, title: q.title, status: q.status, tier: q.chosen_tier, note: q.user_note };
+      }),
+      recent_metrics: state.metrics.filter(function (m) { return m.date >= since7 && m.date <= today; }).map(function (m) {
+        return { date: m.date, steps: m.steps, sleep_hours: m.sleep_hours, workout_minutes: m.workout_minutes, screen_hours_week: m.screen_hours_week, weather: m.weather };
+      }),
+      recent_collection: state.collection.slice(-20).map(function (c) {
+        return { date: c.date, category: CATEGORIES[c.category].label, name: c.name, place: c.place, note: c.note, weather: c.weather };
+      }),
+      collection_total: state.collection.length,
+      methods: state.library.map(function (x) { return text(x.title); })
+    };
+  }
+
+  var AI_PERSONA = '使用者住在台中北屯，正在用一套叫 LIFE OS 的系統把空白時間從手機拉回現實：' +
+    '早起喝水曬太陽、一三五重訓（細節用 Hevy 記，不用你排課表）、北屯與台中的生活探索、不喝酒的線下人際接觸、定期家務。' +
+    '請一律用繁體中文大白話，句子短，不說教、不寫勵志口號。只根據給你的資料說話，資料裡沒有的事不要編。';
+
+  /** 出任務用的題目。回傳 { system, user }，外層拿去問 AI。 */
+  function questPrompt(state, ctx, slots, twist) {
+    var slotNames = { morning: 'morning（早起，起床後就能做）', evening: 'evening（晚間 18:30 之後）', explore: 'explore（北屯副本：出門探索）' };
+    var system = AI_PERSONA + '\n\n你現在的工作是設計今天的任務。規則：\n' +
+      '1. 每張任務三個版本：normal（10 到 20 分鐘做得完）、hard（多做一點或更有挑戰）、lazy（3 分鐘內一定做得到的保底）。\n' +
+      '2. 寫到可以直接照做：做什麼、做多久或做幾次、去哪一類地方。\n' +
+      '3. 一定要跟 recent_quests 裡最近做過的不一樣，換地方、換做法、換對象都可以。\n' +
+      '4. 看天氣調整：下雨就改成室內或有遮蔽的做法。\n' +
+      '5. 週一、三、五的 evening 固定是重訓日，任務圍繞「去練」本身，不要排動作。\n' +
+      '6. 地名只能用你確定真的存在的台中或北屯地點；不確定就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n' +
+      '7. 不要喝酒、不要花大錢、不要危險的事。可以參考 recent_collection 裡他去過、喜歡的東西來延伸。\n' +
+      '8. 只輸出 JSON，不要多餘文字。';
+    var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) +
+      '\n\n請為這些時段各出一張任務：' + slots.map(function (x) { return slotNames[x] || x; }).join('、') +
+      '\n這次抽到的題目牌（至少一張任務要用上，其他可用可不用）：「' + twist + '」' +
+      '\n\n輸出格式：{"quests":[{"slot":"morning","title":"15 字內的標題","normal":"…","hard":"…","lazy":"…","attr":"body|radius|link|order"}]}';
+    return { system: system, user: user };
+  }
+
+  /** 總結或建議用的題目。kind：weekly（本週總結）、advice（給建議，可帶 question） */
+  function reviewPrompt(state, ctx, kind, question) {
+    var system = AI_PERSONA + '\n\n你現在是他的朋友兼教練。講話直接、具體，像在聊天。只輸出 JSON，不要多餘文字。';
+    var ask;
+    if (kind === 'weekly') {
+      ask = '請寫這一週的總結，200 字以內，包含三件事：\n' +
+        '① 這週實際做到了什麼（要引用資料裡具體的任務、心得或收藏）\n' +
+        '② 你從資料看出來的一個規律（例如哪個時段最容易漏、睡眠和步數的關係）\n' +
+        '③ 下週只要做的一件具體小事';
+    } else {
+      ask = (text(question) ? '他問你：「' + text(question).slice(0, 300) + '」\n' : '他想聽聽你的意見。\n') +
+        '請根據資料給 2 到 3 個今天或這週就能做的具體建議，150 字以內。資料不夠判斷就直接說還看不出來，並告訴他多記錄什麼會有幫助。';
+    }
+    var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) + '\n\n' + ask +
+      '\n\n輸出格式：{"title":"12 字內的標題","text":"內容"}';
+    return { system: system, user: user };
+  }
+
+  /** 幫照片取名、分類用的題目（會連同照片一起送給 AI） */
+  function labelPrompt(info) {
+    info = info || {};
+    var system = '你在幫使用者整理他親自拍下的現實生活紀錄。用繁體中文。只描述照片裡看得到的東西，' +
+      '不要辨識或猜測任何人的身分、姓名。只輸出 JSON，不要多餘文字。';
+    var user = '這是他剛拍的照片。' +
+      (text(info.place) ? '拍攝地點附近：' + text(info.place) + '。' : '') +
+      (text(info.note) ? '他寫的一句話：「' + text(info.note) + '」。' : '') +
+      '\n請幫這筆紀錄取一個 10 個字以內的名稱，並分類。' +
+      '\n分類只能選：place（地點、風景、建築）、people（人、聚會）、food（食物、飲料、店）、first（明顯是第一次做的事）、other（其他）。' +
+      '\n輸出格式：{"name":"…","category":"place|people|food|first|other"}';
+    return { system: system, user: user };
+  }
+
+  /** 把 AI 回的文字轉成物件。AI 偶爾會在前後多包東西，這裡盡量救回來。失敗回 null。 */
+  function parseAiJson(reply) {
+    var s = String(reply || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    try { return JSON.parse(s); } catch (e) { /* 繼續試 */ }
+    var a = s.indexOf('{');
+    var b = s.lastIndexOf('}');
+    if (a >= 0 && b > a) {
+      try { return JSON.parse(s.slice(a, b + 1)); } catch (e2) { /* 放棄 */ }
+    }
+    return null;
+  }
+
   // ───────────────────────── 給畫面用的整理結果 ─────────────────────────
 
   function view(state, ctx) {
@@ -880,7 +1273,9 @@ var LifeEngine = (function () {
           normal: q.normal, hard: q.hard, lazy: q.lazy,
           status: q.status, chosen_tier: q.chosen_tier, user_note: q.user_note, xp_awarded: q.xp_awarded,
           opens: slot.opens, locked: q.status === 'open' && time < slot.opens,
-          bedsheet: isBedsheetQuest(q)
+          bedsheet: isBedsheetQuest(q),
+          source: q.source,
+          can_reroll: q.status === 'open' && (q.slot === 'morning' || q.slot === 'evening' || q.slot === 'explore') && !/reroll/.test(q.source)
         };
       })
       .sort(function (a, b) {
@@ -919,6 +1314,19 @@ var LifeEngine = (function () {
 
     var sinceWash = s.last_bedsheet_date ? diffDays(s.last_bedsheet_date, today) : 0;
 
+    var byCategory = {};
+    Object.keys(CATEGORIES).forEach(function (k) { byCategory[k] = 0; });
+    var collectWeek = 0, collectToday = 0, rewardedToday = 0;
+    state.collection.forEach(function (c) {
+      byCategory[c.category] += 1;
+      if (c.date >= week && c.date <= today) collectWeek += 1;
+      if (c.date === today) {
+        collectToday += 1;
+        if (num(c.xp_awarded) > 0) rewardedToday += 1;
+      }
+    });
+    var latestInsight = state.insights.length ? state.insights[state.insights.length - 1] : null;
+
     return {
       today: today,
       time: time,
@@ -945,6 +1353,15 @@ var LifeEngine = (function () {
         last: s.last_bedsheet_date, days: sinceWash,
         state: sinceWash >= BEDSHEET_OVERDUE ? 'overdue' : sinceWash >= BEDSHEET_DUE ? 'due' : 'ok'
       },
+      weather_today: todayRow && text(todayRow.weather)
+        ? { weather: todayRow.weather, temp_max: hasValue(todayRow.temp_max) ? num(todayRow.temp_max) : null, temp_min: hasValue(todayRow.temp_min) ? num(todayRow.temp_min) : null }
+        : null,
+      collection: {
+        total: state.collection.length, week: collectWeek, today: collectToday,
+        rewards_left: Math.max(0, COLLECT_DAILY_REWARDS - rewardedToday),
+        xp_each: COLLECT_XP, by_category: byCategory
+      },
+      insight: latestInsight,
       today_quests: todayQuests
     };
   }
@@ -959,7 +1376,11 @@ var LifeEngine = (function () {
     add_method: addMethod,
     add_reward: addReward,
     redeem_reward: redeemReward,
-    set_week: setWeek
+    set_week: setWeek,
+    add_collect: addCollect,
+    add_insight: addInsight,
+    generate_quests: generateQuests,
+    reroll_quest: rerollQuest
   };
 
   /** 執行一個動作。會先跑換日結算，再做事。失敗會丟出帶 userFacing 的 Error。 */
@@ -974,9 +1395,12 @@ var LifeEngine = (function () {
     return fn(state, ctx, payload);
   }
 
-  /** 拿掉內部用的暫存欄位，只留 5 張表的內容 */
+  /** 拿掉內部用的暫存欄位，只留 7 張表的內容 */
   function publicState(state) {
-    return { status: state.status, quests: state.quests, metrics: state.metrics, library: state.library, shop: state.shop };
+    return {
+      status: state.status, quests: state.quests, metrics: state.metrics, library: state.library, shop: state.shop,
+      collection: state.collection, insights: state.insights
+    };
   }
 
   // ───────────────────────── 試玩用的假資料 ─────────────────────────
@@ -1019,7 +1443,29 @@ var LifeEngine = (function () {
       if (dow === 0 && d < today) m.screen_hours_week = screen[weekIndex];
       state.metrics.push(m);
     }
-    state.metrics[state.metrics.length - 1].screen_hours_week = dayOfWeek(today) === 0 ? 24.5 : '';
+    var lastRow = state.metrics[state.metrics.length - 1];
+    lastRow.screen_hours_week = dayOfWeek(today) === 0 ? 24.5 : '';
+    lastRow.weather = '多雲'; lastRow.temp_max = 23; lastRow.temp_min = 17;
+
+    // 現實收藏（試玩資料沒有照片）
+    [
+      [-13, '09:40', 'place', '大坑 9 號步道口', '騎車只要 20 分鐘，早上人不多。', 24.1846, 120.7402, '北屯區 東山路二段', '晴天', 21],
+      [-8, '19:10', 'people', '飲料店的店員', '問了一句「這個好喝嗎」，還被多推薦一款。', 24.1712, 120.6889, '北屯區 崇德路二段', '多雲', 19],
+      [-6, '12:20', 'food', '敦化路的老麵店', '乾麵加滷蛋，下次帶朋友來。', 24.1785, 120.6731, '北屯區 敦化路一段', '陰天', 20],
+      [-2, '20:05', 'first', '划船第一次加到 50 公斤', '', '', '', '', '', ''],
+      [-1, '17:30', 'place', '四張犁公園', '傍晚很多人遛狗，跟一位阿伯聊了他的柴犬。', 24.1803, 120.7068, '北屯區 后庄路', '大致晴朗', 22]
+    ].forEach(function (x, i) {
+      state.collection.push({
+        id: 'C' + pad(i + 1, 3), date: addDays(today, x[0]), time: x[1], category: x[2], name: x[3], note: x[4],
+        photo: '', lat: x[5], lng: x[6], place: x[7], weather: x[8], temp_c: x[9], quest_id: '', xp_awarded: COLLECT_XP
+      });
+    });
+
+    state.insights.push({
+      id: 'N001', date: addDays(mondayOf(today), -1), kind: 'weekly', title: '上週：副本去了兩個新地方',
+      text: '上週你完成 6 張任務，其中兩張是北屯副本：大坑 9 號步道口和敦化路的老麵店。重訓三次都有去。' +
+        '規律：早起任務有兩天選了保底，都是前一晚睡不到 6 小時的日子。下週只做一件事：睡前把手機放到書桌充電。'
+    });
 
     // 已完成的任務與親手寫的心得
     var past = [
@@ -1039,7 +1485,7 @@ var LifeEngine = (function () {
       state.quests.push({
         id: formatQuestId(i + 1), date: addDays(today, x[0]), slot: x[1], title: x[2],
         normal: '照著做一次', hard: '多做一輪，或加一點難度', lazy: '只做 3 分鐘就收工',
-        status: 'done', chosen_tier: x[3], user_note: x[4], xp_awarded: TIERS[x[3]].xp, attr: x[5]
+        status: 'done', chosen_tier: x[3], user_note: x[4], xp_awarded: TIERS[x[3]].xp, attr: x[5], source: 'pool'
       });
     });
 
@@ -1049,7 +1495,7 @@ var LifeEngine = (function () {
       n += 1;
       state.quests.push({
         id: formatQuestId(n), date: today, slot: slot, title: title, normal: normal, hard: hard, lazy: lazy,
-        status: 'open', chosen_tier: '', user_note: '', xp_awarded: 0, attr: attr
+        status: 'open', chosen_tier: '', user_note: '', xp_awarded: 0, attr: attr, source: 'pool'
       });
     }
     todayQuest('morning', '早起喝水曬太陽', '喝一杯水，到陽台曬 10 分鐘', '喝水後出門走 15 分鐘再回來', '喝一杯水，在窗邊站 3 分鐘', 'order');
@@ -1069,6 +1515,7 @@ var LifeEngine = (function () {
 
   return {
     LEVELS: LEVELS, TIERS: TIERS, SLOTS: SLOTS, ATTRS: ATTRS, SCHEMA: SCHEMA,
+    CATEGORIES: CATEGORIES, INSIGHT_KINDS: INSIGHT_KINDS, TWISTS: TWISTS,
     createInitialState: createInitialState,
     createDemoState: createDemoState,
     normalize: normalize,
@@ -1078,6 +1525,14 @@ var LifeEngine = (function () {
     publicState: publicState,
     parseCsv: parseCsv,
     parseHevyCsv: parseHevyCsv,
+    weatherLabel: weatherLabel,
+    dueSlots: dueSlots,
+    pickTwist: pickTwist,
+    context: context,
+    questPrompt: questPrompt,
+    reviewPrompt: reviewPrompt,
+    labelPrompt: labelPrompt,
+    parseAiJson: parseAiJson,
     util: { toDateStr: toDateStr, addDays: addDays, diffDays: diffDays, dayOfWeek: dayOfWeek, mondayOf: mondayOf, num: num, hasValue: hasValue }
   };
 })();

@@ -6,8 +6,10 @@
  *   - 正式模式：呼叫 Google Apps Script 的 JSON API（資料在 Google Sheets）
  *
  * 每次呼叫都回傳 Promise，內容是：
- *   成功 { ok: true,  result, view, state }
+ *   成功 { ok: true,  result, view, state, ai }   ← ai：有沒有接上 AI（試玩模式一律 false）
  *   失敗 { ok: false, error: '給人看的中文原因' }   ← 不會 reject，畫面直接顯示 error 即可
+ *
+ * 現實收藏請用 LifeApi.collect()，它會自己處理照片壓縮、定位、天氣。
  */
 var LifeApi = (function () {
   'use strict';
@@ -74,12 +76,19 @@ var LifeApi = (function () {
   }
 
   function callDemo(action, payload) {
+    if (action === 'ask_ai') {
+      return { ok: false, error: '試玩模式沒有接 AI。連上自己的資料並設定 GEMINI_API_KEY 之後就能用' };
+    }
     var ctx = now();
     var state = loadDemo(ctx);
     try {
       var result = LifeEngine.run(state, ctx, action, payload || {});
-      localStorage.setItem(DEMO_KEY, JSON.stringify(LifeEngine.publicState(state)));
-      return { ok: true, result: result, view: LifeEngine.view(state, ctx), state: LifeEngine.publicState(state) };
+      try {
+        localStorage.setItem(DEMO_KEY, JSON.stringify(LifeEngine.publicState(state)));
+      } catch (full) {
+        return { ok: false, error: '試玩模式的空間滿了（照片太多）。連上自己的資料後，照片會改存到雲端硬碟' };
+      }
+      return { ok: true, result: result, view: LifeEngine.view(state, ctx), state: LifeEngine.publicState(state), ai: false };
     } catch (e) {
       if (e && e.userFacing) return { ok: false, error: e.message };
       return { ok: false, error: '系統出錯：' + (e && e.message) };
@@ -122,10 +131,105 @@ var LifeApi = (function () {
       });
   }
 
+  // ── 現實收藏：照片、定位、天氣 ──
+
+  /** 把手機拍的照片縮小成 JPEG（長邊最多 maxSide），回傳 data URL。失敗回 null。 */
+  function shrinkPhoto(file, maxSide, quality) {
+    return new Promise(function (resolve) {
+      if (!file) return resolve(null);
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        try { resolve(canvas.toDataURL('image/jpeg', quality)); } catch (e) { resolve(null); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  /** 問手機現在的位置。使用者不允許、或 8 秒內拿不到，就回 null（不會卡住也不會報錯）。 */
+  function locate() {
+    return new Promise(function (resolve) {
+      if (!navigator.geolocation) return resolve(null);
+      var done = false;
+      function finish(v) { if (!done) { done = true; resolve(v); } }
+      setTimeout(function () { finish(null); }, 8000);
+      navigator.geolocation.getCurrentPosition(
+        function (pos) { finish({ lat: pos.coords.latitude, lng: pos.coords.longitude }); },
+        function () { finish(null); },
+        { enableHighAccuracy: false, timeout: 7000, maximumAge: 120000 }
+      );
+    });
+  }
+
+  /** 試玩模式用：直接跟 Open-Meteo 查現在的天氣。正式模式由後端查。失敗回 null。 */
+  function demoWeather(geo) {
+    if (!geo) return Promise.resolve(null);
+    return fetch('https://api.open-meteo.com/v1/forecast?latitude=' + geo.lat + '&longitude=' + geo.lng +
+      '&current=temperature_2m,weather_code&timezone=Asia%2FTaipei')
+      .then(function (r) { return r.json(); })
+      .then(function (d) { return { weather: LifeEngine.weatherLabel(d.current.weather_code), temp_c: d.current.temperature_2m }; })
+      .catch(function () { return null; });
+  }
+
+  /**
+   * 收一筆現實收藏。使用者只要拍照（或寫一句話），其餘自動處理：
+   *   input = { file?, note?, category?, name?, quest_id? }   ← file 是 <input type="file"> 拿到的照片
+   * 會自動：縮小照片 → 問定位 → 帶上時間 → 補天氣與地名（正式模式還會請 AI 幫照片取名、分類）
+   * 回傳跟 call() 一樣，result = { entry, xp, attr, level_up, total, rewards_left }
+   */
+  function collect(input) {
+    input = input || {};
+    var demo = isDemo();
+    return Promise.all([
+      shrinkPhoto(input.file, demo ? 720 : 1440, demo ? 0.7 : 0.82),
+      locate()
+    ]).then(function (got) {
+      var photo = got[0];
+      var geo = got[1];
+      if (input.file && !photo) return { ok: false, error: '這張照片讀不出來，請重拍一張' };
+      var payload = {
+        note: input.note || '', category: input.category || '', name: input.name || '', quest_id: input.quest_id || ''
+      };
+      if (geo) { payload.lat = geo.lat; payload.lng = geo.lng; }
+      if (!demo) {
+        if (photo) payload.photo_data = photo;
+        return callRemote('add_collect', payload);
+      }
+      if (photo) payload.photo = photo;
+      return demoWeather(geo).then(function (w) {
+        if (w) { payload.weather = w.weather; payload.temp_c = w.temp_c; }
+        return callDemo('add_collect', payload);
+      });
+    });
+  }
+
+  /** 收藏的照片網址，可直接放進 <img src>。沒照片回空字串。width 是想要的寬度（像素）。 */
+  function photoUrl(entry, width) {
+    var photo = entry && entry.photo ? String(entry.photo) : '';
+    if (!photo) return '';
+    if (photo.indexOf('data:') === 0 || photo.indexOf('http') === 0) return photo;
+    return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(photo) + '&sz=w' + (width || 800);
+  }
+
+  /** 在 Google 地圖打開這筆收藏的位置。沒座標回空字串。 */
+  function mapUrl(entry) {
+    if (!entry || entry.lat === '' || entry.lng === '' || entry.lat == null || entry.lng == null) return '';
+    return 'https://www.google.com/maps?q=' + entry.lat + ',' + entry.lng;
+  }
+
   /**
    * 執行一個動作。action 與 payload 跟後端 API 完全相同：
    *   state / add_quest / complete_quest / log_metrics / import_hevy_csv /
-   *   add_method / add_reward / redeem_reward / set_week
+   *   add_method / add_reward / redeem_reward / set_week /
+   *   generate_quests / reroll_quest / ask_ai
+   * （現實收藏請用 collect()，不要直接呼叫 add_collect）
    */
   function call(action, payload) {
     if (isDemo()) return Promise.resolve(callDemo(action, payload));
@@ -141,7 +245,10 @@ var LifeApi = (function () {
     resetDemo: resetDemo,
     now: now,
     load: function () { return call('state'); },
-    call: call
+    call: call,
+    collect: collect,
+    photoUrl: photoUrl,
+    mapUrl: mapUrl
   };
 })();
 

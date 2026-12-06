@@ -292,3 +292,43 @@ test('試玩資料可以正常產生畫面', () => {
   assert.strictEqual(v.bedsheet.state, 'overdue');
   assert.ok(v.boss.hp_pct > 0 && v.boss.hp_pct < 100);
 });
+
+test('備用題庫：有隨機性、避開最近做過的，週末才出北屯副本', () => {
+  const titles = new Set();
+  for (let i = 0; i < 30; i++) {
+    const s = fresh();
+    const r = E.run(s, ctx(D, '08:00'), 'generate_quests', {});
+    assert.deepStrictEqual(r.slots, ['morning']);
+    titles.add(r.quests[0].title);
+  }
+  assert.ok(titles.size >= 3, '30 次至少抽到 3 種');
+
+  const s = fresh();
+  const sat = E.util.addDays(D, 5);
+  const seen = [];
+  for (let i = 0; i < 4; i++) {
+    const c = { today: E.util.addDays(sat, i * 7), time: '19:00', rand: () => 0 };
+    const r = E.run(s, c, 'generate_quests', {});
+    assert.deepStrictEqual(r.slots, ['morning', 'evening', 'explore']);
+    seen.push(r.quests[2].title);
+  }
+  // rand 固定為 0 也不會連續抽到同一張（最近 7 天做過的會跳過）
+  assert.notStrictEqual(seen[0], seen[1]);
+});
+
+test('給 AI 的資料不含照片與座標；AI 回的格式歪掉也救得回來', () => {
+  const c = ctx('2026-12-06', '20:00');
+  const s = E.createDemoState(c);
+  E.rollover(s, c);
+  E.run(s, c, 'add_collect', { photo: 'data:image/jpeg;base64,SECRETPHOTO', note: '測試', lat: 24.123456, lng: 120.654321 });
+  const p = E.questPrompt(s, c, ['morning', 'explore'], '找一個有水的地方');
+  assert.ok(p.user.includes('找一個有水的地方') && p.user.includes('explore（北屯副本'));
+  assert.ok(!p.user.includes('SECRETPHOTO') && !p.user.includes('24.123'));
+  assert.ok(E.reviewPrompt(s, c, 'weekly').user.includes('這一週的總結'));
+
+  assert.deepStrictEqual(E.parseAiJson('好的：\n```json\n{"a":1}\n```'), { a: 1 });
+  assert.deepStrictEqual(E.parseAiJson('前言 {"quests":[{"slot":"morning"}]} 後記'), { quests: [{ slot: 'morning' }] });
+  assert.strictEqual(E.parseAiJson('完全不是'), null);
+  assert.strictEqual(E.weatherLabel(63), '下雨');
+  assert.strictEqual(E.weatherLabel('abc'), '');
+});

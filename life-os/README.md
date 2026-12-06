@@ -1,16 +1,26 @@
 # LIFE OS — 個人現實升級系統
 
 把空白時段從演算法拉回現實：早起喝水曬太陽、一三五重訓、北屯探索、不喝酒的線下接觸、定期家務，
-全部做成任務，完成就拿經驗值和系統幣。只做「總控面板＋任務系統」，重訓現場紀錄繼續用 Hevy。
+全部做成任務，完成就拿經驗值和系統幣。重訓現場紀錄繼續用 Hevy。
+
+三個核心：
+
+- **任務系統**：每天的任務由 AI 依當天的天氣、你最近做過什麼、收藏過什麼來出題，每次再抽一張隨機題目牌，不會變成每天一樣的套版。不喜歡可以換一張。
+- **現實收藏**：拍一張照就收進圖鑑，時間、位置、當下天氣、地名自動帶上，AI 幫照片取名分類，不用打字。
+- **AI 總結與建議**：週日晚上自動寫本週總結；平常也可以直接問它。
 
 ## 目前進度
 
 | 部分 | 狀態 |
 |---|---|
-| 遊戲規則引擎（等級、連勝暴擊、補考、暖身、床單、週 Boss、Hevy CSV） | 完成，18 項測試 |
-| Apps Script JSON API ＋ Google Sheets 讀寫 ＋ LINE 推播 | 完成，5 項模擬測試（還沒在真的 Google 帳號上部署過） |
-| 前端資料層（試玩模式／正式模式） | 完成 |
+| 遊戲規則引擎（等級、連勝暴擊、補考、暖身、床單、週 Boss、Hevy CSV、現實收藏、隨機任務） | 完成，20 項測試 |
+| Apps Script JSON API ＋ Google Sheets 讀寫 ＋ LINE 推播 | 完成，模擬測試 |
+| AI（Gemini）出任務／總結／照片取名、天氣、地名、照片存雲端硬碟 | 完成，模擬測試 |
+| 前端資料層（試玩模式／正式模式、拍照壓縮、定位） | 完成 |
 | **前端 4 分頁畫面（PWA）** | **待製作** → 在本機用 Codex CLI 做，見下一節 |
+
+> 後端全部只用「模擬的 Google 服務」測過，還沒在真的 Google 帳號上跑過。Gemini、Open-Meteo 天氣、Google 地圖地名、
+> 雲端硬碟照片這四個對外連線，第一次部署時請各試一次；有問題把 Apps Script「執行項目」裡的錯誤訊息貼給我。
 
 ## 在本機用 Codex CLI 做前端
 
@@ -18,7 +28,7 @@
 git fetch origin claude/life-os-system-ut26yk
 git checkout claude/life-os-system-ut26yk
 cd life-os
-npm test            # 先確認 23 項測試都過（需要 Node.js 20 以上）
+npm test            # 先確認 28 項測試都過（需要 Node.js 20 以上）
 codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS.md
 ```
 
@@ -36,6 +46,7 @@ life-os/
 ├─ docs/FRONTEND_BRIEF.md  前端畫面規格（交給 Codex）
 ├─ apps-script/
 │  ├─ Code.gs              API、試算表讀寫、LINE 推播、定時檢查
+│  ├─ Ai.gs                AI（Gemini）、天氣、地名、照片存雲端硬碟
 │  ├─ Engine.gs            遊戲規則（和 web/engine.js 同一份）
 │  └─ appsscript.json
 ├─ web/
@@ -49,15 +60,40 @@ life-os/
 
 1. **建試算表**：開一份新的 Google Sheets（名稱隨意，例如 LIFE OS）。
 2. **貼程式**：擴充功能 → Apps Script。把 `apps-script/Code.gs` 的內容貼進 `Code.gs`；
-   新增一個檔案 `Engine`，貼上 `apps-script/Engine.gs` 的內容。專案設定裡把時區設為「台北」。
-3. **初始化**：上方函式選 `setup` → 執行 → 照畫面授權。
-   它會建好 `status`、`quests`、`metrics`、`library`、`shop` 五張表、產生 API 金鑰、開啟每 15 分鐘的定時檢查。
+   再新增兩個檔案 `Engine` 和 `Ai`，分別貼上 `apps-script/Engine.gs`、`apps-script/Ai.gs` 的內容。專案設定裡把時區設為「台北」。
+3. **初始化**：上方函式選 `setup` → 執行 → 照畫面授權（會要求試算表、雲端硬碟、連線到外部服務的權限）。
+   它會建好七張表（`status`、`quests`、`metrics`、`library`、`shop`、`collection`、`insights`）、產生 API 金鑰、開啟每 15 分鐘的定時檢查。
    金鑰在「執行記錄」裡，或回到試算表重新整理後從選單「LIFE OS → 顯示 API 金鑰」看。
 4. **部署**：部署 → 新增部署作業 → 類型選「網頁應用程式」→ 執行身分「我」、存取權「所有人」→ 部署。
    複製結尾是 `/exec` 的網址，這就是 API 網址。之後改程式要「管理部署作業 → 編輯 → 新版本」才會生效。
 5. **測試**：瀏覽器開 `你的網址?action=state&key=你的金鑰`，看到 `{"ok":true,...}` 就成功了。
 
 > 金鑰等於這份資料的密碼，不要貼到公開的地方。要換金鑰：專案設定 → 指令碼屬性 → 刪掉 `API_KEY` → 再跑一次 `setup`。
+
+### 接上 AI（選用，但隨機任務、總結、照片取名都靠它）
+
+1. 到 Google AI Studio（aistudio.google.com）用 Google 帳號登入 → Get API key → 建立金鑰。有免費額度，個人每天用量很夠。
+2. Apps Script → 專案設定 → 指令碼屬性，新增 `GEMINI_API_KEY`，貼上金鑰。
+3. 之後系統會自動：
+   - 每天早上 7 點後出「早起」任務、18:30 後出「晚間」任務、週末加一張「北屯副本」。該時段已經有任務就不會再出。
+   - 週日晚上 9 點後寫本週總結，並推到 LINE。
+   - 收藏照片時幫你取名、分類。
+
+可調整的指令碼屬性：
+
+| 屬性 | 作用 |
+|---|---|
+| `GEMINI_MODEL` | 要用的模型，預設 `gemini-flash-latest`。如果 AI 回報找不到模型，到 AI Studio 看目前可用的 Flash 模型名稱填進來 |
+| `AUTO_QUESTS` | `off`＝不要自動出任務（例如你想繼續用原本的 Gemini 排程寫表）；`on`＝沒接 AI 也用備用題庫每天出 |
+| `HOME_LAT`、`HOME_LNG` | 記錄每日天氣的位置，預設台中北屯 |
+
+> **如果你原本有 Gemini 排程在寫任務**：接上 AI 後兩邊會各出一張。二選一：關掉舊排程，或設 `AUTO_QUESTS=off`。
+
+> **隱私**：接上 AI 之後，你的任務紀錄、心得、收藏的文字，以及收藏的照片，會送到 Google 的 Gemini 服務處理；
+> 免費額度的內容 Google 可能用來改進模型，介意的話不要拍到證件、他人的臉或私密內容。座標不會送給 AI，只用來查天氣和地名。
+> 照片存在你自己雲端硬碟的「LIFE OS 照片」資料夾，設成「知道連結的人可以看」，手機 App 才顯示得出來；連結很長、猜不到。
+
+沒接 AI 也能用：任務改從內建的備用題庫隨機抽（或由你、GPT、Codex 透過 API 新增），收藏照樣能收，只是不會自動取名。
 
 ### LINE 推播（選用）
 
@@ -93,8 +129,10 @@ life-os/
 ## API 參考（給 GPT／Codex CLI／捷徑）
 
 - 讀取：`GET <API 網址>?action=state&key=<金鑰>`（加 `&compact=1` 只回整理過的 `view`，不回整份資料）
+- 給外部 AI 用的精簡資料：`GET <API 網址>?action=context&key=<金鑰>`（今天星期幾、天氣、最近 14 天任務與心得、最近收藏，不含照片與座標）。
+  GPT 或 Codex 要幫你出任務、寫總結時，先讀這個再呼叫 `add_quest`。
 - 寫入：`POST <API 網址>`，內容是 JSON，一定要帶 `action` 與 `key`
-- 回應：`{ "ok": true, "result": …, "view": …, "state": … }` 或 `{ "ok": false, "error": "中文原因" }`
+- 回應：`{ "ok": true, "result": …, "view": …, "state": …, "ai": true }` 或 `{ "ok": false, "error": "中文原因" }`
 
 ```bash
 # 注意要加 -L，而且不要寫 -X POST（Apps Script 會轉址）
@@ -113,11 +151,16 @@ curl -L -H 'Content-Type: application/json' \
 | `add_reward` | `item`、`cost` | | |
 | `redeem_reward` | `id`（或品項名稱） | | |
 | `set_week` | | `main_quest`、`boss_title`、`boss_target`、`boss_baseline` | 每週一設定本週唯一主線與週 Boss |
+| `generate_quests` | | `slots`（例如 `["morning"]`） | 幫今天還沒有任務的時段出任務。有接 AI 用 AI，否則用備用題庫 |
+| `reroll_quest` | `id` | | 換一張。每張只能換一次 |
+| `add_collect` | 照片或一句話至少一個 | `photo_data`（`data:image/jpeg;base64,…`）、`note`、`name`、`category`、`lat`、`lng`、`quest_id` | 收一筆現實收藏。有座標會自動補天氣與地名；有照片會存雲端硬碟並請 AI 取名 |
+| `ask_ai` | | `question`、`kind`（`weekly`＝本週總結） | AI 的建議或總結，會存進 `insights` 表 |
 
 ### Gemini 排程直接寫表的規則
 
 在 `quests` 表最下面加一列，只填 `date`、`slot`、`title`、`normal`、`hard`、`lazy`，**`id` 和 `status` 留空**。
 系統 15 分鐘內會自動補上流水號、設成 `open` 並推 LINE。`slot` 可以寫中文（早起／晚間／副本／家務）。
+（接上內建 AI 之後通常不需要這個排程了，見上面「接上 AI」。）
 不要改 `status` 表的數字，也不要動別人已經有 `id` 的列。
 
 ## 規則速查
@@ -132,3 +175,7 @@ curl -L -H 'Content-Type: application/json' \
 - 床單：滿 14 天自動開洗床單支線，滿 21 天亮紅燈；完成標題含「床單」的任務就重新計算
 - 週 Boss：每週一血量回滿；回報螢幕時間會扣血，週日那筆達標才算打倒
 - 屬性歸類：早起→秩序、晚間一三五→體魄（其餘晚間→連結）、北屯副本→半徑、家務→秩序；可用 `attr` 指定
+- 現實收藏：每筆 ＋5 經驗（每天前 3 筆有經驗，之後照收但不加），「人」加連結、其他分類加半徑；不影響連勝與補考
+- 隨機任務：AI 出題時會拿到今天的天氣、最近 14 天做過的任務（要求不重複）、最近的收藏，外加系統隨機抽的一張題目牌（共 20 種，例如「找一個有水的地方」）
+- 換一張：早起／晚間／北屯副本的任務各可以換一次，換來的那張不能再換
+- 每日天氣：每天自動記一次當天天氣與高低溫到 `metrics` 表
