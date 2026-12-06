@@ -67,6 +67,7 @@ codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS
 life-os/
 ├─ AGENTS.md               給 AI 開發助手的工作守則
 ├─ firebase.json           Firebase Hosting 設定（把 web/ 放上 Google 免費空間）
+├─ docs/SPEC.md            全覽：每個畫面、設計、資料庫、設定
 ├─ docs/FRONTEND_BRIEF.md  前端畫面規格（交給 Codex）
 ├─ docs/AUTOMATION.md      哪些資料可以自動進來、捷徑怎麼設
 ├─ docs/charts-preview.html 遊戲風圖表示範頁（直接用瀏覽器打開）
