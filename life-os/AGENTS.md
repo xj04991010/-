@@ -12,7 +12,7 @@ LIFE OS 是個人用的「現實升級系統」：把重訓、早起、北屯探
 | 遊戲規則引擎（含現實收藏、隨機任務、給 AI 的題目） | `web/engine.js`（= `apps-script/Engine.gs`） | 完成，有測試 |
 | 後端 API | `apps-script/Code.gs` | 完成，有測試 |
 | AI、天氣、地名、照片 | `apps-script/Ai.gs` | 完成，有模擬測試 |
-| 前端資料層（含拍照、定位） | `web/api.js` | 完成 |
+| 前端資料層（含拍照、定位、帳號密碼登入） | `web/api.js`、`web/config.js` | 完成 |
 | 圖示 | `web/icons.js`（Lucide） | 完成 |
 | 遊戲風圖表元件（關卡地圖、集章本、魔王血條、徽章牆、吉祥物） | `web/charts.js`，示範頁 `docs/charts-preview.html` | 完成 |
 | **前端畫面** | `web/index.html`、`web/styles.css`、`web/app.js`、PWA 檔案 | **待製作，規格見 `docs/FRONTEND_BRIEF.md`** |

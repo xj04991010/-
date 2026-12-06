@@ -9,23 +9,22 @@
 
 | 檔案 | 內容 |
 |---|---|
-| `index.html` | 單頁結構，依序載入 `icons.js`、`engine.js`、`api.js`、`charts.js`、`app.js` |
+| `index.html` | 單頁結構，依序載入 `config.js`、`icons.js`、`engine.js`、`api.js`、`charts.js`、`app.js` |
 | `styles.css` | 全部樣式 |
 | `app.js` | 畫面邏輯（渲染、互動、動畫）。圖表不要自己畫，用 `LifeCharts` |
 | `manifest.webmanifest` | PWA 設定：`display: standalone`、背景與主題色 `#C9EEFF`、名稱「LIFE OS」 |
 | `sw.js` | Service worker：快取同網域的頁面檔案，可離線打開；**不要**攔截或快取跨網域請求（API） |
 | `icons/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`（180）、`icon.svg` | 桌面圖示：天空藍底、吉祥物小屯的臉（可從 `charts.js` 的 `drawBuddy` 形狀照畫） |
 
-已經存在、**不要改**：`engine.js`、`api.js`、`icons.js`、`charts.js`。
+已經存在、**不要改**：`engine.js`、`api.js`、`icons.js`、`charts.js`、`config.js`（部署時才填 API 網址）。
 
 ## 2. 資料怎麼拿
 
 畫面只透過 `LifeApi`（`web/api.js`）拿資料，不直接用 `fetch` 或 `localStorage`。
 
 ```js
-const paired = await LifeApi.pairFromUrl();   // 開頁時最先呼叫：網址帶配對碼（#pair=…&api=…）時把這支手機配對起來。
-                                              // 回 null＝沒有配對碼；{ ok:true, replaced }＝配對成功；{ ok:false, error }＝失敗，顯示 error
-LifeApi.importSettingsFromUrl();          // 接著呼叫一次（舊的 ?api=...&key=... 帶入方式，保留給開發用）
+LifeApi.importSettingsFromUrl();          // 開頁時先呼叫一次（?api=...&key=... 帶入設定，只給開發測試用）
+const out = await LifeApi.login(帳號, 密碼);   // 登入。{ ok:true, replaced } 或 { ok:false, error }。成功後這支手機被記住，直接 load()
 const res = await LifeApi.load();         // 讀全部資料
 const res = await LifeApi.call(action, payload);   // 執行動作
 const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（見 3.5）
@@ -277,17 +276,11 @@ var badges = LifeEngine.badges(state, now);
 
 - **初衷與想累積的能力**：一個多行欄位改初衷、一個欄位填能力（「英文口說、攝影」，用頓號或逗號分開，最多 5 項），
   存檔用 `set_purpose`。說明文字：「教練出任務和寫總結都會看這兩件事。能力填了之後，週二、週四晚上會出練功任務。」
-- **這支手機的連線**：
-  - `LifeApi.isPaired()` 為 true：顯示「這支手機已經配對」。
-  - 還沒配對：顯示說明「到 Apps Script 執行 pairPhone，用這支手機打開 LINE 收到的連結」，
-    以及一個可以貼上配對連結的欄位（貼上後把 `location.hash` 設成連結的 `#` 之後那段，再呼叫 `LifeApi.pairFromUrl()`）。
-    加到主畫面後的 App 跟 Safari 不共用儲存空間，所以這個欄位一定要有。
-  - `pairFromUrl()` 成功：跳出「配對完成，這支手機之後不用再登入」；`replaced` 為 true 時補一句「原本配對的那支手機已經失效」。
-  - **不要**再顯示「API 金鑰」輸入欄位（金鑰只給捷徑用，不放在網頁裡）。
+- **登入**（見 3.8）：已登入時顯示「這支手機已經登入」＋「登出」（`LifeApi.logout()`，按下前先問一次）。
+  **不要**顯示「API 金鑰」輸入欄位（金鑰只給捷徑用，不放在網頁裡）。
 - **貼上這週的重量**：一個大的多行欄位＋「匯入」按鈕（`import_lifts`，`{ text }`）。
   成功後顯示：「讀到 N 筆，更新了 M 天」；`other > 0` 時補「另外 K 筆不是臥推或划船，沒有記」；`skipped > 0` 時補「有 J 行看不懂，跳過了」。
 - 白天／夜晚切換。
-- 「中斷連線，回到試玩模式」（`LifeApi.clearSettings()`）。
 - 試玩模式下多一顆「重置試玩資料」（`LifeApi.resetDemo()`）。
 - 簡短說明如何加到 iPhone 主畫面（Safari → 分享 → 加入主畫面）。
 - 最下面收合的「備用工具」：手動補數據、匯入 Hevy CSV。
@@ -298,6 +291,18 @@ var badges = LifeEngine.badges(state, now);
 - `res.ok === false`：畫面上方跳出提示條顯示 `res.error`，幾秒後自動消失；不要用 `alert()`。
 - 按鈕送出期間停用，避免連點重複送出。
 - 回到前景（`visibilitychange`）時重新 `load()` 一次。
+
+### 3.8 登入畫面
+
+- 開頁時：`LifeApi.isLoggedIn()` 為 true 直接進主面板；否則顯示登入畫面（小屯＋「LIFE OS」＋兩個欄位）。
+- 欄位：帳號（`autocomplete="username"`、`autocapitalize="off"`）、密碼（`type="password"`、`autocomplete="current-password"`），
+  讓 iPhone 的密碼管理可以自動填。`LifeApi.hasApiUrl()` 為 false 時多一個「API 網址」欄位（當作 `login` 的第三個參數）。
+- 按鈕「登入」→ `LifeApi.login(帳號, 密碼)`。等待時按鈕停用並顯示「登入中…」。
+  失敗把 `error` 顯示在欄位下方（例如「帳號或密碼不對（還可以試 3 次）」），密碼欄清空、帳號保留。
+  成功後 `replaced` 為 true 時跳一句「原本登入的那支手機已經登出」。
+- 登入畫面下方一個次要按鈕「先試玩看看」：不登入，用試玩資料進主面板（`LifeApi.isDemo()` 為 true 的狀態）。
+- 之後任何一次呼叫回 `ok:false` 且 `error` 含「登入已經失效」：`LifeApi.logout()` 後回到登入畫面並顯示那句話。
+- 密碼不要存進 localStorage、不要寫進網址、不要 `console.log`。
 
 ## 4. 視覺規格
 
@@ -355,7 +360,8 @@ var badges = LifeEngine.badges(state, now);
 - [ ] 冒險紀錄整頁沒有手動輸入的表單；全新帳號（沒有任何紀錄）時每一塊都顯示說明文字而不是空白
 - [ ] 白天與夜晚兩版都看得清楚
 - [ ] 冒險紀錄有「平衡／累積／生活」三個章節；設定頁可以改初衷和想累積的能力，改完主面板與冒險紀錄立刻更新
-- [ ] 用帶 `#pair=…&api=…` 的網址打開會完成配對並清掉網址上的配對碼；配對失敗顯示中文原因；設定頁沒有金鑰輸入欄位
+- [ ] 沒登入時看到登入畫面；帳密錯顯示中文原因；登入成功後關掉重開不用再登入；設定頁可以登出；全站沒有金鑰輸入欄位
+- [ ] 密碼沒有被存進 localStorage、網址或 console
 - [ ] 「貼上這週的重量」：貼範例文字後力量圖更新；貼亂碼顯示中文錯誤
 - [ ] 設定頁「備用工具」：Hevy CSV 選檔後資料更新；選錯檔案顯示中文錯誤
 - [ ] 390×844（iPhone）畫面沒有橫向捲動、文字不被裁切、底部分頁不被 Home 條擋住

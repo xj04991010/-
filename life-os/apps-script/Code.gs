@@ -9,7 +9,8 @@
  *
  * 指令碼屬性（專案設定 → 指令碼屬性）：
  *   API_KEY                    setup 會自動產生。給 iPhone 捷徑、GPT 這些自動化用，不要給別人
- *   DEVICE_HASH                配對手機後自動寫入（只存指紋，不存通行碼本身）。一次只認一支手機
+ *   LOGIN_USER / LOGIN_SALT / LOGIN_HASH   手機登入用的帳號與密碼指紋。從試算表選單「LIFE OS → 設定登入帳號密碼」設定，不要手動填
+ *   DEVICE_HASH                手機登入成功後自動寫入（只存指紋）。一次只記住一支手機
  *   LINE_CHANNEL_ACCESS_TOKEN  （選填）LINE Messaging API 的 Channel access token
  *   LINE_USER_ID               （選填）你自己的 LINE userId（U 開頭那串）
  *   WEB_APP_URL                （選填）手機 Web App 的網址，LINE 卡片的按鈕會打開它
@@ -53,10 +54,10 @@ function respond_(obj) {
 function handle_(action, p, method) {
   var key = props_().getProperty('API_KEY');
   if (!key) return { ok: false, error: '還沒初始化：請先在 Apps Script 編輯器執行一次 setup' };
-  if (action === 'pair') return pair_(p, method);
+  if (action === 'login') return login_(p, method);
   var okKey = String(p.key || '') === key;
   if (!okKey && !deviceOk_(p.device)) {
-    return { ok: false, error: p.device ? '這支手機沒有被綁定，或已經換綁到別支。請重新配對' : '金鑰不對，請檢查 API_KEY' };
+    return { ok: false, error: p.device ? '這支手機的登入已經失效（可能在別支手機登入了，或改過密碼）。請重新登入' : '金鑰不對，請檢查 API_KEY' };
   }
   if (!action) return { ok: false, error: '請帶 action，例如 action=state' };
   if (method === 'GET' && action !== 'state' && action !== 'context') return { ok: false, error: '修改資料請用 POST' };
@@ -143,18 +144,28 @@ function toList_(v) {
   return String(v).split(/[,，\s]+/).filter(function (x) { return x; });
 }
 
-// ───────────────────────── 只認一支手機 ─────────────────────────
+// ───────────────────────── 手機登入（帳號密碼，只記住一支手機） ─────────────────────────
 //
-// 網頁本身誰都打得開，但沒有通行碼就讀不到任何資料。通行碼的取得方式只有一種：
-// 你（登入 Google 帳號的人）在編輯器執行 pairPhone，產生一條 10 分鐘內有效、只能用一次的連結，
-// 連結會傳到你的 LINE。用哪支手機打開，那支手機就被記住；再配對一次，舊的那支就失效。
+// 網頁本身誰都打得開，但沒登入就讀不到任何資料。
+// 帳號密碼從試算表選單「LIFE OS → 設定登入帳號密碼」設定（只有能打開這份試算表的你做得到）。
+// 手機登入成功後會拿到一組通行碼存在手機裡，之後不用再輸入。
+// 一次只記住一支手機：在別支手機登入，原本那支就失效。密碼連錯 5 次鎖 10 分鐘。
+// 這裡只存密碼和通行碼的指紋，不存本身。
 
-var PAIR_MINUTES = 10;
-var PAIR_MAX_FAILS = 5;
+var LOGIN_ROUNDS = 1000;
+var LOGIN_MAX_FAILS = 5;
+var LOGIN_LOCK_MINUTES = 10;
+var LOGIN_MIN_PASSWORD = 8;
 
 function sha_(value) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8);
   return bytes.map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+
+function passwordHash_(password, salt) {
+  var h = salt + ':' + password;
+  for (var i = 0; i < LOGIN_ROUNDS; i++) h = sha_(salt + h);
+  return h;
 }
 
 function deviceOk_(token) {
@@ -162,46 +173,69 @@ function deviceOk_(token) {
   return !!(token && saved && sha_(token) === saved);
 }
 
-/** 在編輯器執行：產生配對連結並傳到你的 LINE（沒接 LINE 就到「執行記錄」看）。 */
-function pairPhone() {
-  var code = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 24);
-  CacheService.getScriptCache().put('pair_' + sha_(code), '1', PAIR_MINUTES * 60);
-  var web = props_().getProperty('WEB_APP_URL');
-  var api = ScriptApp.getService().getUrl();
-  var message;
-  if (web && api) {
-    var link = web.replace(/[#?].*$/, '') + '#pair=' + code + '&api=' + encodeURIComponent(api);
-    message = '用你要綁定的那支手機打開這條連結（' + PAIR_MINUTES + ' 分鐘內有效，只能用一次）。打開之後，之前綁定的手機會失效。\n' + link;
-  } else {
-    message = '還沒填 WEB_APP_URL 或還沒部署成網頁應用程式。配對碼（' + PAIR_MINUTES + ' 分鐘內有效）：' + code;
-  }
-  lineSend_([{ type: 'text', text: message }]);
-  Logger.log(message);
-  return message;
-}
-
-/** 在編輯器執行：讓目前綁定的手機失效（手機掉了的時候用）。 */
-function unpairPhone() {
+function forgetDevice_() {
   var p = props_();
   p.deleteProperty('DEVICE_HASH');
   p.deleteProperty('DEVICE_NAME');
   p.deleteProperty('DEVICE_SINCE');
-  Logger.log('已解除綁定。要再用手機登入，請重新執行 pairPhone。');
 }
 
-function pair_(p, method) {
-  if (method !== 'POST') return { ok: false, error: '配對請用 POST' };
-  var cache = CacheService.getScriptCache();
-  var fails = Number(cache.get('pair_fails') || 0);
-  if (fails >= PAIR_MAX_FAILS) return { ok: false, error: '試太多次了。請等 10 分鐘，再重新產生一條配對連結' };
-  var slot = 'pair_' + sha_(String(p.code || ''));
-  if (!p.code || !cache.get(slot)) {
-    cache.put('pair_fails', String(fails + 1), PAIR_MINUTES * 60);
-    return { ok: false, error: '這條配對連結已經用過或過期了，請重新產生一條' };
-  }
-  cache.remove(slot);
-  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+/** 設定（或更換）登入帳號密碼。換了之後，已經登入的手機要重新登入。回傳給人看的結果。 */
+function setLogin_(user, password) {
+  user = String(user || '').trim();
+  password = String(password || '');
+  if (!user) return '沒有設定：帳號不能空白。';
+  if (password.length < LOGIN_MIN_PASSWORD) return '沒有設定：密碼至少要 ' + LOGIN_MIN_PASSWORD + ' 個字。';
+  var salt = Utilities.getUuid();
+  var p = props_();
+  p.setProperty('LOGIN_USER', user);
+  p.setProperty('LOGIN_SALT', salt);
+  p.setProperty('LOGIN_HASH', passwordHash_(password, salt));
+  forgetDevice_();
+  CacheService.getScriptCache().remove('login_fails');
+  return '設定好了。用帳號「' + user + '」和剛才的密碼在手機上登入。';
+}
+
+function menuSetLogin_() {
+  var ui = SpreadsheetApp.getUi();
+  var u = ui.prompt('設定登入帳號密碼', '帳號（自己取，之後在手機上輸入）：', ui.ButtonSet.OK_CANCEL);
+  if (u.getSelectedButton() !== ui.Button.OK) return;
+  var w = ui.prompt('設定登入帳號密碼', '密碼（至少 ' + LOGIN_MIN_PASSWORD + ' 個字，不要跟別的網站用同一組）：', ui.ButtonSet.OK_CANCEL);
+  if (w.getSelectedButton() !== ui.Button.OK) return;
+  ui.alert(setLogin_(u.getResponseText(), w.getResponseText()));
+}
+
+/** 讓目前登入的手機失效（手機掉了的時候用）。也可以從選單按。 */
+function logoutPhone() {
+  forgetDevice_();
+  return '已經把手機登出。要再用，請在手機上重新登入。';
+}
+
+function menuLogoutPhone_() {
+  SpreadsheetApp.getUi().alert(logoutPhone());
+}
+
+function login_(p, method) {
+  if (method !== 'POST') return { ok: false, error: '登入請用 POST' };
   var props = props_();
+  var hash = props.getProperty('LOGIN_HASH');
+  var salt = props.getProperty('LOGIN_SALT');
+  if (!hash || !salt) return { ok: false, error: '還沒設定登入帳號密碼：請到試算表選單「LIFE OS → 設定登入帳號密碼」' };
+
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get('login_fails') || 0);
+  if (fails >= LOGIN_MAX_FAILS) return { ok: false, error: '錯太多次了，請等 ' + LOGIN_LOCK_MINUTES + ' 分鐘再試' };
+
+  var userOk = String(p.user || '').trim().toLowerCase() === String(props.getProperty('LOGIN_USER') || '').toLowerCase();
+  var passOk = passwordHash_(String(p.password || ''), salt) === hash;
+  if (!userOk || !passOk) {
+    fails += 1;
+    cache.put('login_fails', String(fails), LOGIN_LOCK_MINUTES * 60);
+    var left = LOGIN_MAX_FAILS - fails;
+    return { ok: false, error: left > 0 ? '帳號或密碼不對（還可以試 ' + left + ' 次）' : '錯太多次了，請等 ' + LOGIN_LOCK_MINUTES + ' 分鐘再試' };
+  }
+  cache.remove('login_fails');
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
   var replaced = !!props.getProperty('DEVICE_HASH');
   props.setProperty('DEVICE_HASH', sha_(token));
   props.setProperty('DEVICE_NAME', String(p.name || '').slice(0, 60));
@@ -286,7 +320,9 @@ function tick() {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('LIFE OS')
     .addItem('初始化／修復工作表', 'menuSetup_')
-    .addItem('顯示 API 金鑰', 'menuShowKey_')
+    .addItem('設定登入帳號密碼', 'menuSetLogin_')
+    .addItem('把手機登出', 'menuLogoutPhone_')
+    .addItem('顯示 API 金鑰（給捷徑用）', 'menuShowKey_')
     .addItem('測試 LINE 推播', 'menuTestLine_')
     .addToUi();
 }

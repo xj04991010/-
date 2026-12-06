@@ -506,49 +506,52 @@ test('長期教練：週總結會更新長期觀察筆記，之後每次都帶�
   assert.strictEqual(app.post({ action: 'set_memory', text: '' }).view.coach_memory, '');
 });
 
-test('只認一支手機：配對連結只能用一次、會過期；配對後不用金鑰；重新配對舊手機就失效', () => {
+test('手機登入：帳號密碼對才進得來，登入後不用金鑰；一次只記住一支手機；連錯 5 次會鎖', () => {
   const app = boot();
   app.sandbox.setup();
-  Object.assign(app.props, { LINE_CHANNEL_ACCESS_TOKEN: 't', LINE_USER_ID: 'U1', WEB_APP_URL: 'https://lifeos.example/app/' });
   const raw = (body) => app.post(null, JSON.stringify(body));
-  const codeFrom = (msg) => msg.match(/#pair=([0-9a-f]+)&api=/)[1];
+
+  assert.match(raw({ action: 'login', user: 'me', password: 'whatever1' }).error, /還沒設定登入帳號密碼/);
+  assert.match(app.sandbox.setLogin_('me', 'short'), /至少要 8 個字/);
+  assert.match(app.sandbox.setLogin_('', 'long-enough-1'), /帳號不能空白/);
+  assert.match(app.sandbox.setLogin_('Me', 'correct horse 9'), /設定好了/);
+  assert.ok(!JSON.stringify(app.props).includes('correct horse 9'), '後端不存密碼本身');
+
+  assert.match(raw({ action: 'login', user: 'me', password: 'wrong-password' }).error, /帳號或密碼不對（還可以試 4 次）/);
+  assert.match(raw({ action: 'login', user: 'someone', password: 'correct horse 9' }).error, /帳號或密碼不對/);
 
   app.uuids.push('11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222');
-  const msg = app.sandbox.pairPhone();
-  assert.match(msg, /^用你要綁定的那支手機/);
-  assert.match(msg, /https:\/\/lifeos\.example\/app\/#pair=[0-9a-f]{24}&api=https%3A%2F%2Fscript\.google\.com/);
-  assert.strictEqual(app.pushes.at(-1).body.messages[0].text, msg, '連結傳到自己的 LINE');
-  assert.ok(!JSON.stringify(app.cache).includes(codeFrom(msg)), '後端只存配對碼的指紋');
-
-  assert.match(raw({ action: 'pair', code: 'wrong' }).error, /用過或過期/);
-  app.uuids.push('33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444');
-  const paired = raw({ action: 'pair', code: codeFrom(msg), name: 'iPhone' });
-  assert.strictEqual(paired.ok, true);
-  const token = paired.result.device_token;
+  const first = raw({ action: 'login', user: ' me ', password: 'correct horse 9', name: 'iPhone' });
+  assert.strictEqual(first.ok, true);
+  const token = first.result.device_token;
   assert.strictEqual(token.length, 64);
-  assert.strictEqual(paired.result.replaced, false);
+  assert.strictEqual(first.result.replaced, false);
   assert.ok(!JSON.stringify(app.props).includes(token), '後端只存通行碼的指紋');
-  assert.match(raw({ action: 'pair', code: codeFrom(msg) }).error, /用過或過期/, '同一條連結不能用第二次');
 
-  // 配對過的手機不用金鑰；亂猜的通行碼進不來
+  // 登入過的手機不用金鑰；亂猜的通行碼進不來；什麼都沒帶也進不來
   assert.strictEqual(raw({ action: 'state', device: token }).ok, true);
   assert.strictEqual(raw({ action: 'add_quest', device: token, slot: 'morning', title: '早起喝水' }).ok, true);
-  assert.match(raw({ action: 'state', device: 'f'.repeat(64) }).error, /沒有被綁定/);
+  assert.match(raw({ action: 'state', device: 'f'.repeat(64) }).error, /登入已經失效/);
   assert.match(raw({ action: 'state' }).error, /金鑰不對/);
 
-  // 換一支手機配對：舊的那支失效
-  app.uuids.push('55555555-5555-5555-5555-555555555555', '66666666-6666-6666-6666-666666666666',
-    '77777777-7777-7777-7777-777777777777', '88888888-8888-8888-8888-888888888888');
-  const again = raw({ action: 'pair', code: codeFrom(app.sandbox.pairPhone()) });
-  assert.strictEqual(again.result.replaced, true);
-  assert.match(raw({ action: 'state', device: token }).error, /沒有被綁定/);
-  assert.strictEqual(raw({ action: 'state', device: again.result.device_token }).ok, true);
+  // 在另一支手機登入：原本那支失效
+  app.uuids.push('33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444');
+  const second = raw({ action: 'login', user: 'me', password: 'correct horse 9' });
+  assert.strictEqual(second.result.replaced, true);
+  assert.match(raw({ action: 'state', device: token }).error, /登入已經失效/);
+  assert.strictEqual(raw({ action: 'state', device: second.result.device_token }).ok, true);
 
-  // 手機掉了：解除綁定
-  app.sandbox.unpairPhone();
-  assert.match(raw({ action: 'state', device: again.result.device_token }).error, /沒有被綁定/);
+  // 手機掉了：從後台登出；改密碼也會把手機登出
+  app.sandbox.logoutPhone();
+  assert.match(raw({ action: 'state', device: second.result.device_token }).error, /登入已經失效/);
+  const third = raw({ action: 'login', user: 'me', password: 'correct horse 9' });
+  app.sandbox.setLogin_('me', 'a brand new one');
+  assert.match(raw({ action: 'state', device: third.result.device_token }).error, /登入已經失效/);
+  assert.match(raw({ action: 'login', user: 'me', password: 'correct horse 9' }).error, /帳號或密碼不對/);
 
-  // 亂試太多次會被擋
-  for (let i = 0; i < 5; i++) raw({ action: 'pair', code: 'guess' + i });
-  assert.match(raw({ action: 'pair', code: 'guess' }).error, /試太多次/);
+  // 連錯 5 次：鎖住，這時連正確的密碼也要等
+  for (let i = 0; i < 4; i++) raw({ action: 'login', user: 'me', password: 'guess-' + i });
+  assert.match(raw({ action: 'login', user: 'me', password: 'a brand new one' }).error, /錯太多次/);
+  delete app.cache.login_fails; // 過了 10 分鐘
+  assert.strictEqual(raw({ action: 'login', user: 'me', password: 'a brand new one' }).ok, true);
 });
