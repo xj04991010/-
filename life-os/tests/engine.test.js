@@ -352,3 +352,109 @@ test('相似度：幾乎一樣的標題算太像，不同的不算；重訓日�
   const stats = E.periodStats(s, D, thu.today);
   assert.deepStrictEqual([stats.quests_given, stats.quests_done, stats.missed_by_slot.morning], [2, 1, 0]);
 });
+
+test('長期圖表資料：每週達成率只算有結果的主要任務，換掉的、補考、今天還沒做的都不算', () => {
+  const s = fresh(); // 週一
+  const day = (i, time) => ctx(E.util.addDays(D, i), time || '20:00');
+  // 第 1 週：週一做 2 張（進階、保底），週二 1 張沒做，週三換一張後做完
+  E.run(s, day(0), 'complete_quest', { id: add(s, day(0)).id, tier: 'hard' });
+  E.run(s, day(0), 'complete_quest', { id: add(s, day(0), { slot: 'evening', title: '重訓' }).id, tier: 'lazy' });
+  add(s, day(1), { title: '沒做的那張' });
+  const swapped = add(s, day(2), { title: '會被換掉' });
+  const fresh2 = E.run(s, day(2), 'reroll_quest', { id: swapped.id }).quest;
+  E.run(s, day(2), 'complete_quest', { id: fresh2.id, tier: 'normal' });
+  E.run(s, day(2), 'complete_quest', { id: s.quests.find((q) => q.slot === 'makeup').id });
+  E.run(s, day(2), 'add_collect', { note: '收藏一筆' });
+  E.run(s, day(2), 'log_metrics', { steps: 8000, sleep_hours: 7, workout_minutes: 50 });
+  // 第 2 週週一：一張還沒做（不算）
+  const now = day(7, '10:00');
+  add(s, now, { title: '今天還沒做' });
+
+  const t = E.trends(s, now, 4);
+  assert.strictEqual(t.range_weeks, 4);
+  assert.strictEqual(t.weeks.length, 4);
+  const w1 = t.weeks[2];
+  const w2 = t.weeks[3];
+  assert.deepStrictEqual([w1.start, w1.label, w1.given, w1.done, w1.rate], [D, '12/7', 4, 3, 75]);
+  assert.deepStrictEqual([w1.hard, w1.normal, w1.lazy, w1.collected, w1.workouts, w1.avg_steps, w1.avg_sleep], [1, 1, 1, 1, 1, 8000, 7]);
+  assert.strictEqual(w1.xp, 20 + 5 + 10 + 5 + 5);
+  assert.deepStrictEqual([w2.given, w2.rate], [0, null]);
+  assert.deepStrictEqual(t.by_slot.map((x) => [x.label, x.given, x.done, x.rate]), [['早起', 3, 2, 67], ['晚間', 1, 1, 100], ['北屯副本', 0, 0, null]]);
+  assert.deepStrictEqual(t.by_weekday.slice(0, 3).map((x) => [x.label, x.rate]), [['週一', 100], ['週二', 0], ['週三', 100]]);
+  assert.deepStrictEqual([t.totals.given, t.totals.done, t.totals.rate, t.totals.active_days, t.totals.best_streak, t.totals.collected], [4, 3, 75, 2, 1, 1]);
+  assert.strictEqual(t.days.length, 22);
+  assert.deepStrictEqual(t.days.find((x) => x.date === E.util.addDays(D, 2)), { date: E.util.addDays(D, 2), done: 2, given: 1, collected: 1 });
+
+  assert.strictEqual(E.trends(s, now, 'all').range_weeks, 4, '資料很少時至少給 4 週');
+  const demo = E.createDemoState(ctx('2026-12-06', '20:00'));
+  E.rollover(demo, ctx('2026-12-06', '20:00'));
+  const dt = E.trends(demo, ctx('2026-12-06', '20:00'), 'all');
+  assert.strictEqual(dt.range_weeks, 8);
+  assert.ok(dt.weeks.filter((w) => w.rate !== null).length >= 7);
+  assert.ok(dt.totals.rate_change > 0, '試玩資料的達成率是進步的');
+
+  // 星星與評等：75% → 2 顆星、A；沒有任務的那週 0 顆星且不算進滿星數
+  assert.deepStrictEqual([w1.stars, w2.stars, t.totals.stars, t.totals.max_stars, t.totals.grade], [2, 0, 2, 3, 'A']);
+  assert.deepStrictEqual(t.by_slot.map((x) => x.grade), ['B', 'S', null]);
+  assert.deepStrictEqual([t.totals.steps, t.totals.walk_km], [8000, 6]);
+});
+
+test('成就徽章：從紀錄算出進度，沒拿到的也會列出來', () => {
+  const now = ctx('2026-12-06', '20:00');
+  const fresh = E.createInitialState(now);
+  const none = E.badges(fresh, now);
+  assert.strictEqual(none.length, 12);
+  assert.ok(none.every((b) => !b.done && b.value === 0 && b.goal > 0 && b.name && b.desc && b.icon));
+
+  const demo = E.createDemoState(now);
+  E.rollover(demo, now);
+  const got = E.badges(demo, now);
+  const by = Object.fromEntries(got.map((b) => [b.id, b]));
+  assert.ok(by.first.done && by.streak3.done && by.streak7.done);
+  assert.strictEqual(by.streak30.done, false);
+  assert.ok(by.streak30.value >= 7 && by.streak30.value < 30);
+  assert.strictEqual(by.collect10.value, demo.collection.length);
+  assert.ok(got.every((b) => b.value <= b.goal));
+});
+
+test('手機自動回報：App 打開到關閉的時間自動累計成螢幕時間，起床時間只記第一次', () => {
+  const s = fresh();
+  const at = (time, sec) => ({ today: D, time, sec: sec || 0 });
+  E.run(s, at('09:00'), 'set_week', { boss_target: 20, boss_baseline: 30 });
+
+  assert.strictEqual(E.run(s, at('20:00', 10), 'auto_event', { type: 'app_open', app: 'IG' }).counted_minutes, 0);
+  // 被通知打斷又送一次「打開」：當成同一次，不重新起算
+  E.run(s, at('20:10'), 'auto_event', { type: 'app_open', app: 'IG' });
+  const closed = E.run(s, at('20:25', 40), 'auto_event', { type: 'app_close', app: 'IG' });
+  assert.deepStrictEqual([closed.counted_minutes, closed.today_minutes, closed.week_hours], [25.5, 25.5, 0.4]);
+  assert.strictEqual(s.status.app_open, '');
+  assert.strictEqual(s.status.boss_current, 0.4);
+
+  // 沒有「打開」的「關閉」不算；兩個 App 各算各的；單次最多算 120 分鐘
+  assert.strictEqual(E.run(s, at('20:30'), 'auto_event', { type: 'app_close', app: 'Threads' }).counted_minutes, 0);
+  E.run(s, at('21:00'), 'auto_event', { type: 'app_open', app: 'Threads' });
+  E.run(s, at('21:05'), 'auto_event', { type: 'app_open', app: 'YouTube' });
+  assert.strictEqual(E.run(s, at('21:15'), 'auto_event', { type: 'app_close', app: 'Threads' }).counted_minutes, 15);
+  assert.strictEqual(E.run(s, at('23:55'), 'auto_event', { type: 'app_close', app: 'YouTube' }).counted_minutes, 120);
+  assert.strictEqual(E.util.num(s.metrics.find((m) => m.date === D).screen_minutes), 160.5);
+
+  // 自動累計的 Boss 血量看的是「照這個速度整週會用多少」
+  const boss = E.view(s, at('23:59')).boss;
+  assert.deepStrictEqual([boss.auto, boss.current], [true, 2.7]);
+  assert.ok(boss.projected > 15 && boss.projected < 20, '週一用掉 2.7 小時，整週大約 19 小時');
+  assert.strictEqual(boss.hp_pct, 0);
+
+  assert.strictEqual(E.run(s, at('06:40'), 'auto_event', { type: 'wake' }).wake_time, '06:40');
+  assert.strictEqual(E.run(s, at('08:10'), 'auto_event', { type: 'wake' }).wake_time, '06:40');
+  assert.throws(() => E.run(s, at('08:10'), 'auto_event', { type: 'nope' }), /app_open/);
+
+  // 換週：上週的分鐘數結算成那一週的時數（記在週日那列），有達標就發 Boss 獎勵
+  const xpBefore = s.status.xp;
+  const coinsBefore = s.status.coins;
+  E.rollover(s, ctx(E.util.addDays(D, 7), '07:00'));
+  const sunday = s.metrics.find((m) => m.date === E.util.addDays(D, 6));
+  assert.strictEqual(sunday.screen_hours_week, 2.7);
+  assert.deepStrictEqual([s.status.xp - xpBefore, s.status.coins - coinsBefore], [50, 50]);
+  const t = E.trends(s, ctx(E.util.addDays(D, 7), '07:00'), 4);
+  assert.strictEqual(t.weeks[2].screen_hours, 2.7);
+});

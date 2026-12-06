@@ -9,14 +9,14 @@
 
 | 檔案 | 內容 |
 |---|---|
-| `index.html` | 單頁結構，依序載入 `icons.js`、`engine.js`、`api.js`、`app.js` |
+| `index.html` | 單頁結構，依序載入 `icons.js`、`engine.js`、`api.js`、`charts.js`、`app.js` |
 | `styles.css` | 全部樣式 |
-| `app.js` | 畫面邏輯（渲染、互動、動畫、圖表） |
-| `manifest.webmanifest` | PWA 設定：`display: standalone`、背景與主題色 `#0B0F17`、名稱「LIFE OS」 |
+| `app.js` | 畫面邏輯（渲染、互動、動畫）。圖表不要自己畫，用 `LifeCharts` |
+| `manifest.webmanifest` | PWA 設定：`display: standalone`、背景與主題色 `#C9EEFF`、名稱「LIFE OS」 |
 | `sw.js` | Service worker：快取同網域的頁面檔案，可離線打開；**不要**攔截或快取跨網域請求（API） |
-| `icons/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`（180）、`icon.svg` | 桌面圖示：深炭黑底、發光電光藍的極簡「LV」方框 |
+| `icons/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`（180）、`icon.svg` | 桌面圖示：天空藍底、吉祥物小屯的臉（可從 `charts.js` 的 `drawBuddy` 形狀照畫） |
 
-已經存在、**不要改**：`engine.js`、`api.js`、`icons.js`。
+已經存在、**不要改**：`engine.js`、`api.js`、`icons.js`、`charts.js`。
 
 ## 2. 資料怎麼拿
 
@@ -55,7 +55,8 @@ const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（�
   makeup_open: false,      // 今天有補考還沒清
   main_quest: '這週去 2 個沒去過的北屯地點',   // 可能是空字串
   boss: { title: '四大 App 壓到 20 小時以下', target: 20, baseline: 31, current: 24.5,
-          logged: true, hp_pct: 41, defeated: false, over: 4.5 },   // 沒設定週 Boss 時是 null
+          logged: true, auto: false, projected: 24.5, hp_pct: 41, defeated: false, over: 4.5 },   // 沒設定週 Boss 時是 null。
+          // auto 是 true 代表數字是手機自動累計的「這週到目前用了多少」，projected 是照這個速度整週會用多少；血量已經用 projected 算好
   attrs: { body: 14, radius: 9, link: 6, order: 17 },   // 體魄／半徑／連結／秩序
   week: { start: '2026-11-30', done: 7, workouts: 2, workout_target: 3 },
   health: { steps: 6234, sleep_hours: 6.9, step_goal: 8000, sleep_goal: 7 },   // 沒資料時 steps / sleep_hours 是 null
@@ -136,7 +137,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
    - `makeup_open`：「昨天整天沒進度，先清 3 分鐘補考」→ 點了跳到任務分頁。
      `streak_hold > 0` 時補一句「清掉就能保住 N 天連勝」
    - `bedsheet.state === 'overdue'`：「床單已經 N 天沒洗」；`'due'` 用較溫和的提示
-   - `warmup`：「連續漏了幾天，今天任務都降成暖身版」（用電光藍，不是紅色，這是鼓勵不是懲罰）
+   - `warmup`：「連續漏了幾天，今天任務都降成暖身版」（用天藍，不是珊瑚紅，這是鼓勵不是懲罰）
 3. **本週焦點**：唯一主線（`main_quest`，空的時候顯示「這週還沒設主線」＋設定鈕）＋「本週已完成 N 個任務」。
    **週 Boss**（target 圖示）：紅色血條（`hp_pct`），文字「目前 24.5 小時，還要再壓 4.5 小時」；
    `logged` 為 false 顯示「這週還沒回報螢幕時間，週日截圖給 AI 就會扣血」；`defeated` 顯示打倒狀態。
@@ -167,7 +168,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - `warmup` 為 true 時：卡片預設只顯示一個大的「暖身版（3 分鐘）」按鈕（送出 tier `lazy`），下面一個小連結「我想做完整版」可展開三個按鈕。
 - 點版本按鈕 → 從底部滑出面板：顯示選的版本與做法、一個**選填**的心得輸入框（提示文字：「想寫就寫一句，空白也可以」）、
   大的「完成任務」按鈕。心得空白要能直接送出。
-- 送出成功 → **結算動畫**：`+20 經驗`（電光藍）、`+10 系統幣`（琥珀金）從按鈕位置浮起淡出；
+- 送出成功 → **結算動畫**：`+20 經驗`（天藍貼紙）、`+10 系統幣`（金色貼紙）從按鈕位置浮起淡出；
   暴擊時多一個「連勝暴擊 ×2」；`coins_locked` 時改顯示「系統幣先鎖住，清掉補考就入帳」；
   `coins_released > 0` 顯示「補考完成，發還 N 枚系統幣」；`streak_restored` 顯示「連勝接回來了，現在 N 天」；`level_up` 不為 null 時全螢幕升級畫面（新等級＋新稱號，點一下關閉）。
 - 已完成的卡片收到下方「今天已完成」，顯示選的版本、拿到的經驗、心得。
@@ -175,26 +176,47 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - 沒任務時：「今天還沒有任務。」＋大按鈕「幫我出今天的任務」（`generate_quests`，不帶參數）＋小按鈕「自己加一張」。
 - 頁尾一個「自己加一張任務」按鈕（表單：時段、標題、三個版本的做法，`add_quest`）。
 
-### 3.3 數據（上方三個子分頁：圖表／現實圖鑑／方法庫）
+### 3.3 數據（上方三個子分頁：冒險紀錄／現實圖鑑／方法庫）
 
-**圖表**（資料來自 `state.metrics`，每列：`date, steps, sleep_hours, workout_minutes, screen_hours_week, bench_kg, row_kg`，空值是空字串）
+**冒險紀錄**：長期追蹤，但長得像遊戲畫面，不像報表。**不要自己畫圖表**，全部用 `web/charts.js` 的 `LifeCharts`，
+資料全部從引擎拿，畫面不重算：
 
-| 圖 | 資料 | 備註 |
+```js
+var now = LifeApi.now();
+var t = LifeEngine.trends(state, now, range);   // range：4、12 或 'all'
+var badges = LifeEngine.badges(state, now);
+```
+
+`docs/charts-preview.html` 是可以直接用瀏覽器打開的完整示範（含白天／夜晚切換），**照它的呼叫方式和排列順序做**。
+
+`t` 的內容：
+- `t.weeks[]`：`{ start, label:'11/9', given, done, rate(0–100 或 null), stars(0–3), lazy, normal, hard, xp, collected, workouts, avg_steps, avg_sleep, screen_hours }`
+- `t.days[]`：`{ date, done, given, collected }`
+- `t.by_slot[]`：`{ slot, label, given, done, rate, grade }`；`t.by_weekday[]`：`{ label:'週一', given, done, rate, grade }`
+- `t.totals`：`{ given, done, rate, grade, stars, max_stars, active_days, best_streak, collected, xp, steps, walk_km, rate_change }`
+- 達成率＝完成 ÷ 有結果的早起／晚間／北屯副本任務。星星門檻在 `LifeEngine.STAR_RATES`（50／70／90），不要寫死。
+
+由上到下：
+
+| 區塊 | 元件 | 內容 |
 |---|---|---|
-| 四大 App 每週使用時間 | `screen_hours_week` 有值的列 | 畫一條細的目標線（`view.boss.target`），線尾標「目標 20」 |
-| 臥推重量 | `bench_kg` 有值的列 | 附「匯入 Hevy CSV」按鈕（upload 圖示，`<input type="file" accept=".csv">`） |
-| 划船重量 | `row_kg` 有值的列 | 與臥推分開兩張小圖，不要畫在同一張 |
-| 每週平均睡眠 | 依週（週一起算）平均 `sleep_hours`，最近 8 週 | |
-| 每週平均步數 | 依週平均 `steps`，最近 8 週 | |
+| 小屯說一句話 | `LifeCharts.buddy(el, { mood, text })` | 句子**用數字組出來**（幾顆星、比前半段多幾分、哪天最弱），不要寫死的勵志句。mood：達成率 65 以上 `happy`、40 以上 `ok`、其他 `sleepy` |
+| 期間切換 | 三顆按鈕：4 週／12 週／全部 | 預設「全部」 |
+| 四個數字 | 星星 `stars/max_stars`、最長連勝、達成率＋評等、現實收藏 | 四塊不同顏色的貼紙 |
+| 關卡地圖 | `LifeCharts.stageMap` | 一週一關、最多三顆星，小屯站在這一週。可以左右滑 |
+| 集章本 | `LifeCharts.stamps` | 一天一個章，最近 8 週 |
+| 本週魔王 | `LifeCharts.boss(el, view.boss)` ＋ `LifeCharts.line`（每週使用時間，帶目標線） | 沒設週 Boss 時整塊改成一句話：「每週一設定一隻魔王，這裡會出現牠的血條。」 |
+| 三個時段的戰績 | `LifeCharts.gauges` | 早起 `sun`、晚間 `moon`、北屯副本 `compass` |
+| 星期幾最穩 | `LifeCharts.pillars` | 最高的戴皇冠、最低的標「最常漏」 |
+| 每週疊了幾塊積木 | `LifeCharts.stack` | 保底／一般／進階 |
+| 體力 | 兩張 `LifeCharts.line`（睡眠、步數，`zoom: true`）＋一句換算 | 「一共走了大約 N 公里，等於從台中走到台北 X 趟」（`walk_km ÷ 170`） |
+| 徽章牆 | `LifeCharts.badges(el, { items: badges })` | 上方寫「已經拿到 N／12 個」 |
 
-圖表規則（重要）：
-- 手寫 SVG 折線圖，不用圖表庫。**每張圖只畫一個數列、只有一個 Y 軸**，線色統一電光藍 `#38BDF8`。
-- 線寬 2px、圓角接點；最後一個點畫實心圓（半徑 ≥ 4，外圈 2px 卡片底色的環）並在旁邊標數值；不要每個點都標數字。
-- 格線用細的（1px）、比卡片底色亮一階的實線，不要虛線；軸文字用次要文字色，不要用線的顏色。
-- Y 軸刻度取整數（例如 0 / 10 / 20 / 30 小時；步數用 2,000 一格）。
-- **手指按住／滑動時**顯示一條垂直準星線吸附到最近的資料點，並跳出小提示框（日期＋數值，數值粗體在前）。
-- 資料少於 2 筆：不畫圖，顯示一句話告訴他資料怎麼來（例如「接上 iPhone 捷徑後，這裡會出現每週睡眠」）。
-- 圖表下方另有「手動補數據」按鈕，開表單填步數／睡眠／重訓分鐘／本週螢幕時數（`log_metrics`）。
+規則：
+- 每個元件都已經內建點按顯示數字、資料不足時的說明文字（傳 `empty`）、給螢幕閱讀器的隱藏表格，不用再包一層。
+- 顏色用 CSS 變數換（見 `charts.js` 檔頭），不要改 `charts.js`。
+- **這一頁不放任何手動輸入的表單。** 步數、睡眠、重訓分鐘、螢幕時間、起床時間都是手機自動送進來的（見 `docs/AUTOMATION.md`）。
+  「手動補數據」（`log_metrics`）和「匯入 Hevy CSV」移到設定頁最下面的「備用工具」，平常看不到。
 
 **現實圖鑑**：使用者在現實世界收集到的東西。上方再分三個切換：收藏／足跡／心得。
 
@@ -254,40 +276,44 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 
 ## 4. 視覺規格
 
-**定位**：暗黑科技系統視窗——《我獨自升級》那種俐落的系統面板感，**克制、不中二**。
-發光效果只用在少數重點（等級方框、進度條前端、結算動畫），其餘保持安靜。
+**定位**：可愛、圓滾滾、有彈性的冒險遊戲感——粉彩天空、粗外框、像貼紙一樣的色塊，讓別人一看會想點點看。
+**不是**暗黑科技面板，也不要做成一般的健康 App 報表。全站跟 `docs/charts-preview.html` 同一套長相。
 
-| 用途 | 顏色 |
-|---|---|
-| 背景 | 深炭黑 `#0B0F17` |
-| 卡片 | 深藍灰 `#141B29`，半透明，帶 1px 細微邊框光（例如 `rgba(56,189,248,0.14)`） |
-| 主強調 | 電光藍 `#38BDF8`：等級、經驗值進度條、系統提示、圖表線 |
-| 獎勵 | 琥珀金 `#F59E0B`：系統幣、連勝暴擊 |
-| 警示 | 俐落紅 `#EF4444`：週 Boss 血條、補考、床單滿 3 週 |
-| 文字 | 主要 `#E6EDF7`、次要 `#8A97B0` |
+吉祥物是原創角色「小屯」（頭上長芽的黃色小圓包，畫法在 `charts.js` 的 `drawBuddy`）。
+**不要使用或模仿任何現有遊戲的角色、圖案、音效**，風格靠顏色、外框和動作做出來。
 
-顏色只做它被指定的工作：金色只給獎勵、紅色只給警示，不要拿來當裝飾。
+| 用途 | 白天 | 夜晚（`data-theme="night"`） |
+|---|---|---|
+| 背景 | 天空藍 `#C9EEFF` 漸層到奶油 `#FFF4D9` | `#1A1338` 到 `#2A1F55` |
+| 卡片 | 奶油白 `#FFFDF5` | `#2C2354` |
+| 粗外框與文字 | 深梅紫 `#3A2B52` | 外框 `#120C26`、文字 `#F6F0FF` |
+| 次要文字 | `#8474A6` | `#B9ADDB` |
+| 糖果色（兩版相同） | 金 `#FFD44D`、薄荷 `#62D9B0`、天藍 `#4FB8FF`、珊瑚 `#FF8A7A`、葡萄 `#B79CFF` | |
 
-- **字體**：無襯線中文字體（`"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif`）。
-  所有數字用 `font-variant-numeric: tabular-nums`，讓經驗值、重量、倒數對齊。
-- **圖示**：一律用 `icon('名稱')`（`web/icons.js`，Lucide 1.5px 線條），單色，重點處可加微光。
+- **卡片與按鈕的做法**：2.5px 深色外框＋正下方 3 到 4px 的實心硬陰影（`box-shadow: 0 4px 0 外框色`），圓角 18px；
+  按鈕按下去時往下沉、陰影消失。**不要用模糊的灰色陰影、不要漸層當裝飾。**
+- **顏色的工作**：金＝獎勵、星星、最好的那個；珊瑚＝警示、魔王血條、最常漏；薄荷與天藍＝一般進度；葡萄＝保底與魔王。
+  壓在糖果色上的字一律用深梅紫 `#3A2B52`（夜晚版也是）。
+- **字體**：圓體優先 `ui-rounded, "SF Pro Rounded", "Yuanti TC", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif`，
+  標題粗到 800 以上。所有數字用 `font-variant-numeric: tabular-nums`。
+- **圖示**：一般介面用 `icon('名稱')`（`web/icons.js`），線條加粗到 2px；圖表與徽章用 `charts.js` 內建的。
   可用名稱：`dumbbell compass messages-square sun flame coins target book-open map-pin layout-dashboard list-checks
   chart-line store settings upload plus check x lock zap bed footprints moon triangle-alert gift clock pencil-line
   circle-check refresh-cw scroll-text camera sparkles cloud-sun image`。不要用 emoji 當圖示。
 - **版面**：手機優先（設計基準 390px 寬），桌機上內容置中、最大寬度約 480px。
-  按鈕至少 48px 高。頂部與底部要避開瀏海與 Home 條（`viewport-fit=cover` ＋ `env(safe-area-inset-*)`）。
-- **動效**：只在「回應使用者動作」時使用（結算浮動數字、進度條增長、面板滑出、升級畫面）。
-  不要每張卡都做進場動畫。尊重 `prefers-reduced-motion`。
+  按鈕至少 44px 高。頂部與底部要避開瀏海與 Home 條（`viewport-fit=cover` ＋ `env(safe-area-inset-*)`）。
+- **動效**：會自己動的只有兩個——小屯輕輕跳、關卡地圖的星星一顆顆蹦出來。其餘只在「回應使用者動作」時動
+  （按鈕下沉、結算時星星和數字彈出、升級畫面、點魔王牠會晃）。不要每張卡都做進場動畫。尊重 `prefers-reduced-motion`。
+- **結算要有獎勵感**：完成任務時讓小屯開心、經驗值和系統幣用彈出的貼紙顯示；拿到新徽章或新的一顆星時單獨跳一張慶祝卡。
 - **用語**：全部繁體中文大白話，句子短。按鈕寫清楚會發生什麼事（「完成任務」「兌換」「存起來」），
   不要「提交」「確認操作」這類字眼。錯誤訊息要說明發生什麼事、怎麼解決。
-- 避免常見的樣板感：不要全大寫英文小標、不要每個區塊上面都加一個小標籤、不要漸層當裝飾、
-  不要所有東西都長成同一種圓角卡片——角色卡、任務卡、圖表要有主從之分。
+- 夜晚版：設定頁給一個「白天／夜晚」切換，預設跟著手機的深色模式。
 
 ## 5. 驗收清單
 
 做完請自己逐項檢查（建議用 Playwright 或瀏覽器開 `npm run serve` 實際點過）：
 
-- [ ] `npm test` 全過；沒有改到 `engine.js`、`api.js`、`icons.js`、`apps-script/`
+- [ ] `npm test` 全過；沒有改到 `engine.js`、`api.js`、`icons.js`、`charts.js`、`apps-script/`
 - [ ] 沒填設定時自動進試玩模式，四個分頁都有內容
 - [ ] 任務：三種版本都能完成；心得空白可送出；結算動畫出現；完成後數值即時更新
 - [ ] 晚間任務在 18:30 前顯示鎖住；補考卡只有一個按鈕
@@ -300,8 +326,10 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - [ ] 試玩模式按「問教練」顯示中文說明而不是壞掉
 - [ ] 「教練記得的事」可以修改、清空，存檔後畫面更新；筆記不會出現在總結列表裡
 - [ ] 足跡圖在試玩資料下畫得出點；點得到每個點
-- [ ] Hevy CSV：選檔後圖表更新；選錯檔案顯示中文錯誤
-- [ ] 圖表按住可看數值；資料不足時顯示說明文字
+- [ ] 冒險紀錄：內容與 `docs/charts-preview.html` 一致；4 週／12 週／全部切換正常；點任何一關、一個章、一根柱子、一個徽章都會跳出數字
+- [ ] 冒險紀錄整頁沒有手動輸入的表單；全新帳號（沒有任何紀錄）時每一塊都顯示說明文字而不是空白
+- [ ] 白天與夜晚兩版都看得清楚
+- [ ] 設定頁「備用工具」：Hevy CSV 選檔後資料更新；選錯檔案顯示中文錯誤
 - [ ] 390×844（iPhone）畫面沒有橫向捲動、文字不被裁切、底部分頁不被 Home 條擋住
 - [ ] 斷網時能打開（service worker），API 失敗顯示中文提示
 - [ ] 瀏覽器 console 沒有錯誤

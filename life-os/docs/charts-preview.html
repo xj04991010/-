@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LIFE OS 冒險紀錄預覽</title>
+<!--
+  這一頁只是「遊戲風圖表元件長什麼樣、怎麼呼叫」的示範，用的是試玩資料。
+  不是正式畫面：正式的數據分頁由前端依 docs/FRONTEND_BRIEF.md 製作，直接沿用這裡的呼叫方式即可。
+  直接用瀏覽器打開這個檔案就能看。右上角可以切白天／夜晚。
+-->
+<style>
+  :root {
+    --ink: #3A2B52; --soft: #8474A6; --paper: #FFFDF5;
+    --bg1: #C9EEFF; --bg2: #FFF4D9;
+    --gold: #FFD44D; --mint: #62D9B0; --blue: #4FB8FF; --coral: #FF8A7A; --grape: #B79CFF;
+  }
+  /* 夜晚版：只換底色與外框，糖果色不變 */
+  [data-theme="night"] {
+    --ink: #F6F0FF; --soft: #B9ADDB; --paper: #2C2354;
+    --bg1: #1A1338; --bg2: #2A1F55;
+    --lc-line: #120C26; --lc-text: #F6F0FF; --lc-soft: #B9ADDB; --lc-paper: #2C2354; --lc-empty: #453A75;
+    --lc-sky1: #2B2466; --lc-sky2: #44398C; --lc-hill: #3E7A78; --lc-cloud: #6E63B5;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg2); }
+  body {
+    margin: 0; padding: 18px 14px 56px; color: var(--ink); min-height: 100vh;
+    background: linear-gradient(var(--bg1), var(--bg2) 520px) no-repeat, var(--bg2);
+    font-family: ui-rounded, "SF Pro Rounded", "Yuanti TC", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 440px; margin: 0 auto; display: grid; gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; }
+  h1 { font-size: 26px; margin: 0; font-weight: 900; letter-spacing: .02em; }
+  .sub { margin: 2px 0 0; color: var(--soft); font-size: 12px; font-weight: 600; }
+  .pill {
+    height: 38px; padding: 0 14px; border-radius: 19px; font: inherit; font-size: 13px; font-weight: 800; color: var(--ink);
+    background: var(--paper); border: 2.5px solid var(--lc-line, #3A2B52); box-shadow: 0 3px 0 var(--lc-line, #3A2B52);
+  }
+  .pill:active { transform: translateY(3px); box-shadow: none; }
+  .ranges { display: flex; gap: 8px; }
+  .ranges .pill { flex: 1; }
+  .ranges .pill[aria-pressed="true"] { background: var(--gold); color: #3A2B52; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .tile, .card {
+    background: var(--paper); border: 2.5px solid var(--lc-line, #3A2B52); border-radius: 18px;
+    box-shadow: 0 4px 0 var(--lc-line, #3A2B52);
+  }
+  .tile { padding: 9px 4px 8px; text-align: center; color: #3A2B52; }
+  .tile b { display: block; font-size: 21px; font-weight: 900; line-height: 1.15; }
+  .tile b small { font-size: 11px; font-weight: 800; }
+  .tile span { display: block; font-size: 11px; font-weight: 700; opacity: .75; }
+  .card { padding: 14px 14px 14px; }
+  .card h2 { font-size: 16px; font-weight: 900; margin: 0; }
+  .card p.note { margin: 2px 0 12px; color: var(--soft); font-size: 12px; line-height: 1.5; font-weight: 500; }
+  .card h3 { font-size: 13px; font-weight: 800; margin: 16px 0 6px; }
+  .fact { margin: 10px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--lc-empty, #F1ECFA); font-size: 13px; font-weight: 600; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>冒險紀錄</h1>
+      <p class="sub" id="span"></p>
+    </div>
+    <button class="pill" id="theme" type="button">切到夜晚</button>
+  </header>
+
+  <div id="buddy"></div>
+
+  <div class="ranges" id="ranges">
+    <button class="pill" data-range="4" type="button">4 週</button>
+    <button class="pill" data-range="12" type="button">12 週</button>
+    <button class="pill" data-range="all" type="button">全部</button>
+  </div>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card"><h2>關卡地圖</h2><p class="note" id="mapNote"></p><div id="map"></div></section>
+  <section class="card"><h2>集章本</h2><p class="note">一天一個章，做越多張章越大。整週都有章就多一頂皇冠。</p><div id="stamps"></div></section>
+  <section class="card"><h2>本週魔王</h2><p class="note">四大 App 的使用時間就是牠的血。點牠一下試試。</p><div id="boss"></div><h3>每週使用時間</h3><div id="screen"></div></section>
+  <section class="card"><h2>三個時段的戰績</h2><p class="note">能量條是達成率，右邊是評等（S 最高）。</p><div id="slots"></div></section>
+  <section class="card"><h2>星期幾最穩、哪天最常漏</h2><p class="note">柱子越高，那天越穩。</p><div id="weekday"></div></section>
+  <section class="card"><h2>每週疊了幾塊積木</h2><p class="note">一張任務一塊。保底變少、一般與進階變多，代表不只是在撐連勝。</p><div id="tiers"></div></section>
+  <section class="card"><h2>體力</h2><p class="note">來自 Apple 健康，自動進來。</p><h3>每週平均睡眠</h3><div id="sleep"></div><h3>每週平均步數</h3><div id="steps"></div><p class="fact" id="walk"></p></section>
+  <section class="card"><h2>徽章牆</h2><p class="note" id="badgeNote"></p><div id="badges"></div></section>
+</main>
+
+<script src="../web/engine.js"></script>
+<script src="../web/charts.js"></script>
+<script>
+  // 試玩資料。正式畫面改成：const { state, view } = await LifeApi.load();
+  var ctx = { today: '2026-12-06', time: '20:00' };
+  var state = LifeEngine.createDemoState(ctx);
+  LifeEngine.rollover(state, ctx);
+  var view = LifeEngine.view(state, ctx);
+  var $ = function (id) { return document.getElementById(id); };
+  var SLOT_ICON = { morning: 'sun', evening: 'moon', explore: 'compass' };
+  var TILE_BG = ['var(--gold)', 'var(--coral)', 'var(--mint)', 'var(--blue)'];
+
+  function tile(value, unit, name, i) {
+    var el = document.createElement('div');
+    el.className = 'tile';
+    el.style.background = TILE_BG[i];
+    var b = document.createElement('b'); b.textContent = value;
+    var u = document.createElement('small'); u.textContent = unit; b.appendChild(u);
+    var s = document.createElement('span'); s.textContent = name;
+    el.appendChild(b); el.appendChild(s);
+    return el;
+  }
+
+  // 小屯講的話：從數字組出來，不是寫死的句子
+  function buddyLine(t) {
+    if (t.totals.rate === null) return { mood: 'sleepy', text: '還沒有紀錄。做完第一張任務，地圖就會開始長出來。' };
+    var worst = null;
+    t.by_weekday.forEach(function (d) { if (d.rate !== null && (!worst || d.rate < worst.rate)) worst = d; });
+    var text = '這 ' + t.range_weeks + ' 週拿了 ' + t.totals.stars + ' 顆星';
+    var change = t.totals.rate_change;
+    if (change !== null && change !== 0) text += '，後半段比前半段' + (change > 0 ? '多 ' : '少 ') + Math.abs(change) + ' 分';
+    text += '。';
+    if (worst && worst.rate < 60) text += worst.label + '只有 ' + worst.rate + '%，下一顆星從那天拿。';
+    return { mood: t.totals.rate >= 65 ? 'happy' : t.totals.rate >= 40 ? 'ok' : 'sleepy', text: text };
+  }
+
+  function draw(range) {
+    var t = LifeEngine.trends(state, ctx, range);
+    var weekTip = function (w) { return w.label + ' 那週　完成 ' + w.done + '／' + w.given + ' 張'; };
+    $('span').textContent = t.from.slice(5).replace('-', '/') + ' 到 ' + t.to.slice(5).replace('-', '/') + '，共 ' + t.range_weeks + ' 週';
+
+    var say = buddyLine(t);
+    LifeCharts.buddy($('buddy'), say);
+
+    var tiles = $('tiles');
+    tiles.textContent = '';
+    tiles.appendChild(tile(t.totals.stars, '/' + t.totals.max_stars, '星星', 0));
+    tiles.appendChild(tile(t.totals.best_streak, ' 天', '最長連勝', 1));
+    tiles.appendChild(tile(t.totals.rate === null ? '—' : t.totals.rate, '%', '達成率 ' + (t.totals.grade || ''), 2));
+    tiles.appendChild(tile(t.totals.collected, ' 筆', '現實收藏', 3));
+
+    var R = LifeEngine.STAR_RATES;
+    $('mapNote').textContent = '一週一關。達成率到 ' + R[0] + '% 一顆星、' + R[1] + '% 兩顆、' + R[2] + '% 三顆。往左滑看以前的關卡。';
+    LifeCharts.stageMap($('map'), {
+      name: '每週關卡', mood: say.mood,
+      stages: t.weeks.map(function (w) { return { label: w.label, rate: w.rate, stars: w.stars, tip: weekTip(w) }; }),
+      empty: '做完第一張任務，第一關就會出現。'
+    });
+    LifeCharts.stamps($('stamps'), {
+      name: '每天完成的任務', unit: ' 張', weeks: 8,
+      days: t.days.map(function (d) { return { date: d.date, value: d.done }; })
+    });
+    if (view.boss) LifeCharts.boss($('boss'), view.boss);
+    LifeCharts.line($('screen'), {
+      name: '四大 App 使用時間', unit: ' 小時', decimals: 1, color: 'var(--lc-grape, #B79CFF)',
+      target: view.boss ? { value: view.boss.target, label: '目標 ' + view.boss.target + ' 小時' } : null,
+      points: t.weeks.map(function (w) { return { label: w.label, value: w.screen_hours, tip: w.label + ' 那週' }; }),
+      empty: '累積兩週的數字後，這裡會畫出走勢。'
+    });
+    LifeCharts.gauges($('slots'), {
+      name: '各時段達成率',
+      rows: t.by_slot.map(function (s) {
+        return { label: s.label, value: s.rate, note: s.done + '／' + s.given + ' 張', grade: s.grade, icon: SLOT_ICON[s.slot] };
+      })
+    });
+    LifeCharts.pillars($('weekday'), {
+      name: '各星期達成率', unit: '%', max: 100,
+      items: t.by_weekday.map(function (d) { return { label: d.label.slice(1), value: d.rate, tip: d.label + '　完成 ' + d.done + '／' + d.given + ' 張' }; })
+    });
+    LifeCharts.stack($('tiers'), {
+      name: '每週完成的版本', unit: ' 張', series: ['超懶保底', '一般版', '進階版'],
+      items: t.weeks.map(function (w) { return { label: w.label, values: [w.lazy, w.normal, w.hard], tip: w.label + ' 那週' }; }),
+      empty: '完成任務後，這裡會開始疊積木。'
+    });
+    LifeCharts.line($('sleep'), {
+      name: '平均睡眠', unit: ' 小時', decimals: 1, zoom: true, color: 'var(--lc-mint, #62D9B0)',
+      points: t.weeks.map(function (w) { return { label: w.label, value: w.avg_sleep, tip: w.label + ' 那週' }; }),
+      empty: '接上 iPhone 捷徑後，這裡會出現每週睡眠。'
+    });
+    LifeCharts.line($('steps'), {
+      name: '平均步數', unit: ' 步', zoom: true,
+      points: t.weeks.map(function (w) { return { label: w.label, value: w.avg_steps, tip: w.label + ' 那週' }; }),
+      empty: '接上 iPhone 捷徑後，這裡會出現每週步數。'
+    });
+    // 台中到台北走路大約 170 公里
+    $('walk').textContent = t.totals.walk_km > 0
+      ? '這段期間一共走了大約 ' + LifeCharts.format(t.totals.walk_km) + ' 公里，等於從台中走到台北 ' + (t.totals.walk_km / 170).toFixed(1) + ' 趟。'
+      : '還沒有步數紀錄。';
+
+    var list = LifeEngine.badges(state, ctx);
+    var got = list.filter(function (b) { return b.done; }).length;
+    $('badgeNote').textContent = '已經拿到 ' + got + '／' + list.length + ' 個。點徽章看怎麼拿。';
+    LifeCharts.badges($('badges'), { items: list });
+
+    Array.prototype.forEach.call($('ranges').children, function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.range === String(range)));
+    });
+  }
+
+  var current = 'all';
+  $('ranges').addEventListener('click', function (e) {
+    if (!e.target.dataset.range) return;
+    current = e.target.dataset.range === 'all' ? 'all' : +e.target.dataset.range;
+    draw(current);
+  });
+  $('theme').addEventListener('click', function () {
+    var night = document.documentElement.getAttribute('data-theme') === 'night';
+    document.documentElement.setAttribute('data-theme', night ? 'day' : 'night');
+    $('theme').textContent = night ? '切到夜晚' : '切到白天';
+  });
+  draw(current);
+</script>
+</body>
+</html>

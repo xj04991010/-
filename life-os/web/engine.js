@@ -60,10 +60,10 @@ var LifeEngine = (function () {
       'body', 'radius', 'link', 'order',
       'main_quest', 'last_bedsheet_date',
       'boss_title', 'boss_baseline', 'boss_target', 'boss_current', 'boss_week', 'boss_defeated',
-      'coins_pending', 'miss_streak', 'streak_hold', 'last_active_date', 'last_rollover_date'
+      'coins_pending', 'miss_streak', 'streak_hold', 'last_active_date', 'last_rollover_date', 'app_open'
     ],
     quests: ['id', 'date', 'slot', 'title', 'normal', 'hard', 'lazy', 'status', 'chosen_tier', 'user_note', 'xp_awarded', 'attr', 'source'],
-    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg', 'weather', 'temp_max', 'temp_min'],
+    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg', 'weather', 'temp_max', 'temp_min', 'screen_minutes', 'wake_time'],
     library: ['category', 'title', 'how', 'source'],
     shop: ['id', 'item', 'cost', 'redeemed_count', 'last_redeemed'],
     collection: ['id', 'date', 'time', 'category', 'name', 'note', 'photo', 'lat', 'lng', 'place', 'weather', 'temp_c', 'quest_id', 'xp_awarded'],
@@ -495,6 +495,7 @@ var LifeEngine = (function () {
     // 換週：週 Boss 回滿血
     var week = mondayOf(today);
     if (s.boss_week !== week) {
+      finalizeScreenWeek(state, s.boss_week);
       s.boss_week = week;
       s.boss_current = '';
       s.boss_defeated = false;
@@ -645,7 +646,7 @@ var LifeEngine = (function () {
     for (var i = 0; i < state.metrics.length; i++) {
       if (state.metrics[i].date === date) return state.metrics[i];
     }
-    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '', weather: '', temp_max: '', temp_min: '' };
+    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '', weather: '', temp_max: '', temp_min: '', screen_minutes: '', wake_time: '' };
     state.metrics.push(row);
     state.metrics.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     return row;
@@ -699,6 +700,103 @@ var LifeEngine = (function () {
         result.level_up = addXp(state, BOSS_REWARD.xp);
       }
     }
+    return result;
+  }
+
+  // ───────────────────────── 動作：手機自動回報的事件 ─────────────────────────
+  //
+  // iPhone 沒有讀「螢幕使用時間」的管道，所以改成：捷徑在指定 App「打開」「關閉」時各回報一次，
+  // 這裡把兩次中間的時間加起來。起床時間也是鬧鐘關掉的那一刻由捷徑回報。全程不用手動輸入。
+
+  var APP_SESSION_CAP_MIN = 120; // 單次最多算 2 小時：萬一「關閉」那次沒送到，數字不會暴衝
+  var APP_REOPEN_GAP_MIN = 30;   // 30 分鐘內重複收到「打開」當成同一次（被通知打斷時會重複送）
+
+  function nowSeconds(ctx) {
+    var t = String(ctx.time || '00:00').split(':');
+    return diffDays('1970-01-01', ctx.today) * 86400 + num(t[0]) * 3600 + num(t[1]) * 60 + num(ctx.sec);
+  }
+
+  function openApps(status) {
+    try {
+      var o = JSON.parse(status.app_open || '{}');
+      return o && typeof o === 'object' ? o : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function weekScreenMinutes(state, monday) {
+    var end = addDays(monday, 6);
+    var total = 0;
+    state.metrics.forEach(function (m) {
+      if (m.date >= monday && m.date <= end) total += num(m.screen_minutes);
+    });
+    return total;
+  }
+
+  /** 換週時把上一週自動累計的分鐘數結算成「那一週的螢幕時數」，有達標就發週 Boss 獎勵。手動回報過的那週不動。 */
+  function finalizeScreenWeek(state, monday) {
+    if (!monday) return;
+    var total = weekScreenMinutes(state, monday);
+    if (!(total > 0)) return;
+    var row = metricsRow(state, addDays(monday, 6));
+    if (hasValue(row.screen_hours_week)) return;
+    var hours = round1(total / 60);
+    row.screen_hours_week = hours;
+    touch(state, 'metrics');
+    var s = state.status;
+    if (hasValue(s.boss_target) && !s.boss_defeated && hours <= num(s.boss_target)) {
+      s.coins += BOSS_REWARD.coins;
+      addXp(state, BOSS_REWARD.xp);
+      touch(state, 'status');
+    }
+  }
+
+  /** p：{ type: 'app_open' | 'app_close' | 'wake', app: 'IG' } */
+  function autoEvent(state, ctx, p) {
+    p = p || {};
+    var type = text(p.type);
+    var s = state.status;
+    var row;
+
+    if (type === 'wake') {
+      row = metricsRow(state, ctx.today);
+      if (!hasValue(row.wake_time)) {
+        row.wake_time = ctx.time;
+        touch(state, 'metrics');
+      }
+      return { type: type, wake_time: row.wake_time };
+    }
+    if (type !== 'app_open' && type !== 'app_close') fail('type 要是 app_open、app_close 或 wake');
+
+    var app = text(p.app).slice(0, 30) || 'app';
+    var open = openApps(s);
+    var now = nowSeconds(ctx);
+    var result = { type: type, app: app, counted_minutes: 0 };
+
+    if (type === 'app_open') {
+      var prev = num(open[app], NaN);
+      var sameSession = isFinite(prev) && now >= prev && now - prev <= APP_REOPEN_GAP_MIN * 60;
+      if (!sameSession) open[app] = now;
+    } else {
+      var from = num(open[app], NaN);
+      if (isFinite(from) && now >= from) {
+        var minutes = Math.min(APP_SESSION_CAP_MIN, round1((now - from) / 60));
+        row = metricsRow(state, ctx.today);
+        row.screen_minutes = round1(num(row.screen_minutes) + minutes);
+        touch(state, 'metrics');
+        result.counted_minutes = minutes;
+      }
+      delete open[app];
+    }
+    s.app_open = Object.keys(open).length ? JSON.stringify(open) : '';
+    touch(state, 'status');
+
+    var week = mondayOf(ctx.today);
+    var total = weekScreenMinutes(state, week);
+    result.today_minutes = num(metricsRow(state, ctx.today).screen_minutes);
+    result.week_hours = round1(total / 60);
+    if (hasValue(s.boss_target) && s.boss_week === week && total > 0) s.boss_current = result.week_hours;
     return result;
   }
 
@@ -1298,7 +1396,7 @@ var LifeEngine = (function () {
         return { date: q.date, slot: q.slot, title: q.title, status: q.status, tier: q.chosen_tier, note: q.user_note };
       }),
       recent_metrics: state.metrics.filter(function (m) { return m.date >= since7 && m.date <= today; }).map(function (m) {
-        return { date: m.date, steps: m.steps, sleep_hours: m.sleep_hours, workout_minutes: m.workout_minutes, screen_hours_week: m.screen_hours_week, weather: m.weather };
+        return { date: m.date, steps: m.steps, sleep_hours: m.sleep_hours, workout_minutes: m.workout_minutes, screen_hours_week: m.screen_hours_week, screen_minutes: m.screen_minutes, wake_time: m.wake_time, weather: m.weather };
       }),
       recent_collection: state.collection.slice(-20).map(function (c) {
         return { date: c.date, category: CATEGORIES[c.category].label, name: c.name, place: c.place, note: c.note, weather: c.weather };
@@ -1497,13 +1595,24 @@ var LifeEngine = (function () {
       if (baseline <= target) baseline = target * 1.5;
       var logged = hasValue(s.boss_current);
       var current = logged ? num(s.boss_current) : null;
+      // 手機自動累計的那種：數字是「這週到目前為止用了多少」，要換算成「照這個速度整週會用多少」才能跟目標比
+      var week = mondayOf(today);
+      var sunday = addDays(week, 6);
+      var manual = state.metrics.some(function (m) { return m.date >= week && m.date <= sunday && hasValue(m.screen_hours_week); });
+      var auto = logged && !manual && weekScreenMinutes(state, week) > 0;
+      var projected = current;
+      if (auto) {
+        var clock = String(ctx.time || '12:00').split(':');
+        var elapsed = diffDays(week, today) + (num(clock[0]) + num(clock[1]) / 60) / 24;
+        projected = round1(current / (Math.max(1, Math.min(7, elapsed)) / 7));
+      }
       var hp = 100;
       if (s.boss_defeated) hp = 0;
-      else if (logged) hp = Math.max(0, Math.min(100, Math.round(((current - target) / (baseline - target)) * 100)));
+      else if (logged) hp = Math.max(0, Math.min(100, Math.round(((projected - target) / (baseline - target)) * 100)));
       boss = {
         title: s.boss_title, target: target, baseline: baseline, current: current,
-        logged: logged, hp_pct: hp, defeated: !!s.boss_defeated,
-        over: logged ? Math.max(0, round1(current - target)) : null
+        logged: logged, auto: auto, projected: logged ? projected : null, hp_pct: hp, defeated: !!s.boss_defeated,
+        over: logged ? Math.max(0, round1(projected - target)) : null
       };
     }
 
@@ -1563,6 +1672,209 @@ var LifeEngine = (function () {
     };
   }
 
+  // ───────────────────────── 長期追蹤圖表用的整理結果 ─────────────────────────
+
+  /** 一週拿幾顆星：達成率到 50%、70%、90% 各一顆 */
+  var STAR_RATES = [50, 70, 90];
+  function starsFor(rate) {
+    if (rate === null) return 0;
+    var n = 0;
+    STAR_RATES.forEach(function (t) { if (rate >= t) n += 1; });
+    return n;
+  }
+  /** 達成率換成評等：S（90 以上）A（75）B（60）C（40）D */
+  function gradeFor(rate) {
+    if (rate === null) return null;
+    return rate >= 90 ? 'S' : rate >= 75 ? 'A' : rate >= 60 ? 'B' : rate >= 40 ? 'C' : 'D';
+  }
+  var STEP_KM = 0.0007; // 一步大約 70 公分
+
+  /**
+   * 把紀錄整理成可以直接畫圖的數列。range 是要看幾週（4 到 104），或 'all' 看全部。
+   *
+   * 達成率的算法：只算「已經有結果」的早起／晚間／北屯副本任務，完成 ÷（完成＋過期作廢）。
+   * 今天還沒做的不算、被「換一張」換掉的不算、補考和家務不算。沒有任務的那一週 rate 是 null。
+   * 每週另外給 stars（0 到 3 顆）；各時段、各星期與總計另外給 grade（S／A／B／C／D）。
+   */
+  function trends(state, ctx, range) {
+    var today = ctx.today;
+    var thisMonday = mondayOf(today);
+    var n;
+    if (range === 'all') {
+      var earliest = today;
+      state.quests.forEach(function (q) { if (q.date && q.date < earliest) earliest = q.date; });
+      state.metrics.forEach(function (m) { if (m.date < earliest) earliest = m.date; });
+      state.collection.forEach(function (c) { if (c.date && c.date < earliest) earliest = c.date; });
+      n = Math.floor(diffDays(mondayOf(earliest), thisMonday) / 7) + 1;
+    } else {
+      n = Math.round(num(range, 12));
+    }
+    n = Math.max(4, Math.min(104, n));
+    var first = addDays(thisMonday, -7 * (n - 1));
+
+    function rate(done, given) { return given > 0 ? Math.round((done / given) * 100) : null; }
+    function isCore(q) {
+      return (q.slot === 'morning' || q.slot === 'evening' || q.slot === 'explore') && !/-swapped$/.test(q.source);
+    }
+    function isResolved(q) { return q.status === 'done' || q.status === 'void'; }
+
+    var weeks = [];
+    var weekIndex = {};
+    for (var i = 0; i < n; i++) {
+      var start = addDays(first, 7 * i);
+      weekIndex[start] = i;
+      weeks.push({
+        start: start, label: (+start.slice(5, 7)) + '/' + (+start.slice(8, 10)),
+        given: 0, done: 0, rate: null, stars: 0, lazy: 0, normal: 0, hard: 0, xp: 0,
+        collected: 0, workouts: 0, avg_steps: null, avg_sleep: null, screen_hours: null,
+        _steps: 0, _stepDays: 0, _sleep: 0, _sleepDays: 0, _screenMin: 0
+      });
+    }
+    var days = [];
+    var dayIndex = {};
+    for (var d = first; d <= today; d = addDays(d, 1)) {
+      dayIndex[d] = days.length;
+      days.push({ date: d, done: 0, given: 0, collected: 0 });
+    }
+
+    var slotNames = ['morning', 'evening', 'explore'];
+    var bySlot = slotNames.map(function (k) { return { slot: k, label: SLOTS[k].label, given: 0, done: 0, rate: null }; });
+    var weekdayLabels = ['週一', '週二', '週三', '週四', '週五', '週六', '週日'];
+    var byWeekday = weekdayLabels.map(function (l, k) { return { dow: (k + 1) % 7, label: l, given: 0, done: 0, rate: null }; });
+    var totals = {
+      given: 0, done: 0, rate: null, grade: null, stars: 0, max_stars: 0,
+      active_days: 0, best_streak: 0, collected: 0, xp: 0, steps: 0, walk_km: 0
+    };
+
+    state.quests.forEach(function (q) {
+      if (!q.date || q.date < first || q.date > today) return;
+      var w = weeks[weekIndex[mondayOf(q.date)]];
+      var day = days[dayIndex[q.date]];
+      if (q.status === 'done') {
+        day.done += 1;
+        w.xp += num(q.xp_awarded);
+      }
+      if (!isCore(q) || !isResolved(q)) return;
+      var isDone = q.status === 'done';
+      w.given += 1; day.given += 1; totals.given += 1;
+      var slotRow = bySlot[slotNames.indexOf(q.slot)];
+      var dayRow = byWeekday[(dayOfWeek(q.date) + 6) % 7];
+      slotRow.given += 1; dayRow.given += 1;
+      if (isDone) {
+        w.done += 1; totals.done += 1; slotRow.done += 1; dayRow.done += 1;
+        if (w[q.chosen_tier] !== undefined && TIERS[q.chosen_tier]) w[q.chosen_tier] += 1;
+      }
+    });
+
+    state.collection.forEach(function (c) {
+      if (!c.date || c.date < first || c.date > today) return;
+      var w = weeks[weekIndex[mondayOf(c.date)]];
+      w.collected += 1; w.xp += num(c.xp_awarded);
+      days[dayIndex[c.date]].collected += 1;
+      totals.collected += 1;
+    });
+
+    state.metrics.forEach(function (m) {
+      if (m.date < first || m.date > today) return;
+      var w = weeks[weekIndex[mondayOf(m.date)]];
+      if (hasValue(m.steps)) { w._steps += num(m.steps); w._stepDays += 1; totals.steps += num(m.steps); }
+      if (hasValue(m.sleep_hours)) { w._sleep += num(m.sleep_hours); w._sleepDays += 1; }
+      if (num(m.workout_minutes) > 0) w.workouts += 1;
+      if (hasValue(m.screen_hours_week)) w.screen_hours = num(m.screen_hours_week);
+      w._screenMin += num(m.screen_minutes);
+    });
+
+    weeks.forEach(function (w) {
+      w.rate = rate(w.done, w.given);
+      w.stars = starsFor(w.rate);
+      totals.stars += w.stars;
+      if (w.rate !== null) totals.max_stars += 3;
+      if (w._stepDays) w.avg_steps = Math.round(w._steps / w._stepDays);
+      if (w._sleepDays) w.avg_sleep = round1(w._sleep / w._sleepDays);
+      if (w.screen_hours === null && w._screenMin > 0) w.screen_hours = round1(w._screenMin / 60);
+      totals.xp += w.xp;
+      delete w._steps; delete w._stepDays; delete w._sleep; delete w._sleepDays; delete w._screenMin;
+    });
+    bySlot.forEach(function (x) { x.rate = rate(x.done, x.given); x.grade = gradeFor(x.rate); });
+    byWeekday.forEach(function (x) { x.rate = rate(x.done, x.given); x.grade = gradeFor(x.rate); });
+    totals.rate = rate(totals.done, totals.given);
+    totals.grade = gradeFor(totals.rate);
+    totals.walk_km = Math.round(totals.steps * STEP_KM);
+
+    var run = 0;
+    days.forEach(function (x) {
+      if (x.done > 0) {
+        totals.active_days += 1;
+        run += 1;
+        if (run > totals.best_streak) totals.best_streak = run;
+      } else {
+        run = 0;
+      }
+    });
+
+    // 跟前一半期間比：達成率是變好還是變差（資料不夠就是 null）
+    var half = Math.floor(n / 2);
+    function span(from, to) {
+      var g = 0, dn = 0;
+      for (var k = from; k < to; k++) { g += weeks[k].given; dn += weeks[k].done; }
+      return rate(dn, g);
+    }
+    var before = span(0, n - half);
+    var after = span(n - half, n);
+    totals.rate_change = (before === null || after === null) ? null : after - before;
+
+    return {
+      range_weeks: n, from: first, to: today,
+      weeks: weeks, days: days, by_slot: bySlot, by_weekday: byWeekday, totals: totals
+    };
+  }
+
+  /**
+   * 成就徽章：全部從既有紀錄算出來，不另外存。
+   * 每個徽章給 value（目前進度，最多到 goal）、goal、done，還沒拿到的也會列出來，畫面可以顯示「還差多少」。
+   */
+  function badges(state, ctx) {
+    var t = trends(state, ctx, 'all');
+    var s = state.status;
+    var doneAll = 0, early = 0, explore = 0, hard = 0;
+    state.quests.forEach(function (q) {
+      if (q.status !== 'done') return;
+      doneAll += 1;
+      if (q.slot === 'morning') early += 1;
+      if (q.slot === 'explore') explore += 1;
+      if (q.chosen_tier === 'hard') hard += 1;
+    });
+    var threeStar = t.weeks.filter(function (w) { return w.stars === 3; }).length;
+    var bossWins = 0;
+    var target = num(s.boss_target, NaN);
+    if (isFinite(target)) {
+      state.metrics.forEach(function (m) {
+        if (hasValue(m.screen_hours_week) && num(m.screen_hours_week) <= target) bossWins += 1;
+      });
+    }
+    if (s.boss_defeated && bossWins === 0) bossWins = 1;
+    var best = Math.max(t.totals.best_streak, num(s.streak));
+    var collected = state.collection.length;
+
+    var list = [
+      ['first', '踏出第一步', '完成第 1 張任務', 'flag', doneAll, 1],
+      ['streak3', '三連勝', '連續 3 天都有完成任務', 'flame', best, 3],
+      ['streak7', '一週不斷電', '連續 7 天都有完成任務', 'flame', best, 7],
+      ['streak30', '三十天鐵人', '連續 30 天都有完成任務', 'crown', best, 30],
+      ['star3', '三星週', '有一週達成率 90% 以上', 'star', threeStar, 1],
+      ['early20', '早起鳥', '早起任務完成 20 次', 'sun', early, 20],
+      ['explore10', '北屯探險家', '北屯副本完成 10 次', 'compass', explore, 10],
+      ['hard10', '進階玩家', '選進階版完成 10 次', 'bolt', hard, 10],
+      ['collect10', '收藏家', '現實收藏滿 10 筆', 'camera', collected, 10],
+      ['collect50', '圖鑑大師', '現實收藏滿 50 筆', 'camera', collected, 50],
+      ['boss', '魔王獵人', '把四大 App 壓到目標時數以下 1 次', 'shield', bossWins, 1],
+      ['done100', '百張任務', '累計完成 100 張任務', 'medal', doneAll, 100]
+    ];
+    return list.map(function (b) {
+      return { id: b[0], name: b[1], desc: b[2], icon: b[3], value: Math.min(b[4], b[5]), goal: b[5], done: b[4] >= b[5] };
+    });
+  }
+
   // ───────────────────────── 統一入口 ─────────────────────────
 
   var ACTIONS = {
@@ -1574,6 +1886,7 @@ var LifeEngine = (function () {
     add_reward: addReward,
     redeem_reward: redeemReward,
     set_week: setWeek,
+    auto_event: autoEvent,
     add_collect: addCollect,
     add_insight: addInsight,
     set_memory: setMemory,
@@ -1679,16 +1992,55 @@ var LifeEngine = (function () {
       [-2, 'evening', '重訓：照 Hevy 課表練', 'hard', '划船加了 2.5 公斤。', 'body'],
       [-1, 'explore', '北屯副本：去四張犁公園走一圈', 'normal', '傍晚很多人遛狗，跟一位阿伯聊了他的柴犬。', 'radius']
     ];
+    var pastKeys = {};
+    past.forEach(function (x) { pastKeys[addDays(today, x[0]) + x[1]] = true; });
+
+    // 前幾週的任務紀錄（讓長期圖表有東西看）：完成率慢慢變好
+    var historyTitles = {
+      morning: ['早起喝水曬太陽', '起床先動一動', '手機晚點再滑', '出門買早餐'],
+      evening: ['不喝酒的線下接觸', '晚餐後出門走走', '整理一個小角落', '傳訊息約一個人'],
+      explore: ['北屯副本：走一條沒走過的路', '北屯副本：找一個公園', '北屯副本：傳統市場', '北屯副本：往高處走']
+    };
+    var history = [];
+    for (var hd = start; hd < today; hd = addDays(hd, 1)) {
+      var hDow = dayOfWeek(hd);
+      var hWeek = Math.floor(diffDays(start, hd) / 7);
+      var chance = 0.45 + hWeek * 0.07;
+      var slotsOfDay = ['morning', 'evening'];
+      if (hDow === 0 || hDow === 6) slotsOfDay.push('explore');
+      slotsOfDay.forEach(function (sl) {
+        if (pastKeys[hd + sl]) return;
+        var workout = sl === 'evening' && (hDow === 1 || hDow === 3 || hDow === 5);
+        var list = historyTitles[sl];
+        var done = rand() < (sl === 'morning' ? chance - 0.1 : chance + (workout ? 0.2 : 0)) || hd >= addDays(today, -4);
+        var roll = rand();
+        var tier = roll < 0.3 - hWeek * 0.03 ? 'lazy' : roll < 0.8 ? 'normal' : 'hard';
+        history.push({
+          date: hd, slot: sl, title: workout ? '重訓：照 Hevy 課表練' : list[Math.floor(rand() * list.length)],
+          status: done ? 'done' : 'void', tier: done ? tier : ''
+        });
+      });
+    }
+    history.forEach(function (h, i) {
+      state.quests.push({
+        id: formatQuestId(i + 1), date: h.date, slot: h.slot, title: h.title,
+        normal: '照著做一次', hard: '多做一輪，或加一點難度', lazy: '只做 3 分鐘就收工',
+        status: h.status, chosen_tier: h.tier, user_note: '', xp_awarded: h.tier ? TIERS[h.tier].xp : 0,
+        attr: defaultAttr(h.slot, h.date), source: 'pool'
+      });
+    });
+    var historyCount = history.length;
+
     past.forEach(function (x, i) {
       state.quests.push({
-        id: formatQuestId(i + 1), date: addDays(today, x[0]), slot: x[1], title: x[2],
+        id: formatQuestId(historyCount + i + 1), date: addDays(today, x[0]), slot: x[1], title: x[2],
         normal: '照著做一次', hard: '多做一輪，或加一點難度', lazy: '只做 3 分鐘就收工',
         status: 'done', chosen_tier: x[3], user_note: x[4], xp_awarded: TIERS[x[3]].xp, attr: x[5], source: 'pool'
       });
     });
 
     // 今天的任務
-    var n = past.length;
+    var n = historyCount + past.length;
     function todayQuest(slot, title, normal, hard, lazy, attr) {
       n += 1;
       state.quests.push({
@@ -1706,6 +2058,13 @@ var LifeEngine = (function () {
     if (dowToday === 0 || dowToday === 6) {
       todayQuest('explore', '北屯副本：去一個沒去過的地方', '走路或騎車去，待 20 分鐘', '去兩個地方，其中一個坐下來吃點東西', '出門走到最近沒走過的那條巷子', 'radius');
     }
+
+    // 讓面板上的連勝天數跟上面的紀錄對得起來：從昨天往回數連續有完成任務的天數
+    var doneDays = {};
+    state.quests.forEach(function (q) { if (q.status === 'done') doneDays[q.date] = true; });
+    var run = 0;
+    for (var back = addDays(today, -1); doneDays[back]; back = addDays(back, -1)) run += 1;
+    s.streak = run;
 
     state._new = [];
     return state;
@@ -1734,6 +2093,9 @@ var LifeEngine = (function () {
     similarity: similarity,
     similarDrafts: similarDrafts,
     periodStats: periodStats,
+    trends: trends,
+    badges: badges,
+    STAR_RATES: STAR_RATES,
     util: { toDateStr: toDateStr, addDays: addDays, diffDays: diffDays, dayOfWeek: dayOfWeek, mondayOf: mondayOf, num: num, hasValue: hasValue }
   };
 })();

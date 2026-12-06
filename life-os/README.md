@@ -3,13 +3,17 @@
 把空白時段從演算法拉回現實：早起喝水曬太陽、一三五重訓、北屯探索、不喝酒的線下接觸、定期家務，
 全部做成任務，完成就拿經驗值和系統幣。重訓現場紀錄繼續用 Hevy。
 
-三個核心：
+四個核心：
 
 - **任務系統**：每天的任務由 AI 出題。它會上網搜尋北屯和台中現在真的有的地點、小店、活動，看當天天氣，並拿到你以前做過的任務和去過的地方清單，
   被要求不能重複；系統還會再檢查一次，太像以前的會退回重出。每次再抽一張隨機題目牌。不喜歡可以換一張。
 - **現實收藏**：拍一張照就收進圖鑑，時間、位置、當下天氣、地名自動帶上，AI 幫照片取名分類，不用打字。
 - **長期生活教練**：每週日寫週總結、每月 1 號寫月總結，平常可以直接問它。它有一份自己維護的「長期觀察筆記」，
   每次都會讀到，所以會記得幾個月前的事、會回頭看上次的建議你有沒有做到。筆記你看得到，也可以自己改。
+- **冒險紀錄**：長期追蹤做成遊戲畫面——一週一關的關卡地圖（達成率換星星）、一天一個章的集章本、
+  螢幕時間變成魔王血條、12 個成就徽章。用瀏覽器打開 `docs/charts-preview.html` 可以先看長相。
+
+資料以自動進來為主：步數、睡眠、運動、起床時間、四大 App 使用時間都由手機自己送，不用填表。清單與設定方式見 `docs/AUTOMATION.md`。
 
 ## 目前進度
 
@@ -19,6 +23,8 @@
 | Apps Script JSON API ＋ Google Sheets 讀寫 ＋ LINE 推播 | 完成，模擬測試 |
 | AI（Gemini）出任務／總結／照片取名、天氣、地名、照片存雲端硬碟 | 完成，模擬測試 |
 | 前端資料層（試玩模式／正式模式、拍照壓縮、定位） | 完成 |
+| 遊戲風圖表元件＋長期追蹤資料（每週星星、評等、徽章） | 完成，有測試 |
+| 手機自動回報（App 打開／關閉計時、起床時間） | 完成，有測試；捷徑端還沒在真的手機上試過 |
 | **前端 4 分頁畫面（PWA）** | **待製作** → 在本機用 Codex CLI 做，見下一節 |
 
 > 後端全部只用「模擬的 Google 服務」測過，還沒在真的 Google 帳號上跑過。Gemini、Open-Meteo 天氣、Google 地圖地名、
@@ -46,6 +52,8 @@ codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS
 life-os/
 ├─ AGENTS.md               給 AI 開發助手的工作守則
 ├─ docs/FRONTEND_BRIEF.md  前端畫面規格（交給 Codex）
+├─ docs/AUTOMATION.md      哪些資料可以自動進來、捷徑怎麼設
+├─ docs/charts-preview.html 遊戲風圖表示範頁（直接用瀏覽器打開）
 ├─ apps-script/
 │  ├─ Code.gs              API、試算表讀寫、LINE 推播、定時檢查
 │  ├─ Ai.gs                AI（Gemini）、天氣、地名、照片存雲端硬碟
@@ -54,7 +62,8 @@ life-os/
 ├─ web/
 │  ├─ engine.js            遊戲規則
 │  ├─ api.js               前端資料層
-│  └─ icons.js             Lucide 圖示
+│  ├─ icons.js             Lucide 圖示
+│  └─ charts.js            遊戲風圖表元件
 └─ tests/                  npm test
 ```
 
@@ -119,16 +128,20 @@ life-os/
 
 ## 數據接通（Phase 2）
 
-- **Apple 健康 → API**：iPhone「捷徑」→ 自動化 → 每天固定時間（例如 22:30）→ 取出今天的步數、昨晚睡眠時數、
-  今天的體能訓練分鐘數（Hevy 免費版會同步到 Apple 健康）→ 用「取得 URL 內容」POST JSON 到 API 網址：
+全部靠 iPhone「捷徑」的自動化，設定一次之後不用再動手。完整清單、每一條怎麼設、有哪些坑，見 `docs/AUTOMATION.md`。重點：
+
+- **步數、睡眠、運動分鐘**：觸發條件選「鬧鐘關掉時」（手機鎖著的時候讀不到健康資料，所以不要設半夜），POST：
   ```json
   { "action": "log_metrics", "key": "你的金鑰", "steps": 8123, "sleep_hours": 7.2, "workout_minutes": 55 }
   ```
-  睡眠如果只拿得到分鐘，改傳 `sleep_minutes`。日期不帶就是今天。
-- **Hevy 重量曲線**：Hevy → 設定 → 匯出資料 → 在 Web App 的數據分頁按「匯入 Hevy CSV」。
-  系統會各挑你最常練的一個臥推與划船動作，記錄每天最重的一組；重複匯入不會產生重複資料。
-- **螢幕時間**：每週日把螢幕使用時間截圖給 AI，請它算出四大 App 總時數後呼叫
-  `log_metrics`（`screen_hours_week`）。週日那筆低於目標就打倒週 Boss（＋50 經驗、＋50 系統幣）。
+  睡眠如果只拿得到分鐘，改傳 `sleep_minutes`。Hevy 免費版會把訓練同步到 Apple 健康，所以有沒有去練會跟著進來。
+- **起床時間**：同一條自動化多送一筆 `{ "action": "auto_event", "key": "…", "type": "wake" }`。
+- **四大 App 使用時間**：每個 App 設「打開時」送 `app_open`、「關閉時」送 `app_close`：
+  ```json
+  { "action": "auto_event", "key": "你的金鑰", "type": "app_open", "app": "IG" }
+  ```
+  後端把中間的時間加起來，週 Boss 的血條每天自己動，換週時自動結算（達標＋50 經驗、＋50 系統幣）。不用再每週回報。
+- **備用**：臥推／划船重量曲線仍可手動匯入 Hevy CSV；螢幕時間也仍可用 `log_metrics` 的 `screen_hours_week` 手動回報（手動的優先）。
 
 ## API 參考（給 GPT／Codex CLI／捷徑）
 
@@ -154,6 +167,7 @@ curl -L -H 'Content-Type: application/json' \
 | `add_method` | `title`、`how` | `category`、`source` | 同標題會更新 |
 | `add_reward` | `item`、`cost` | | |
 | `redeem_reward` | `id`（或品項名稱） | | |
+| `auto_event` | `type`（`app_open`／`app_close`／`wake`） | `app`（App 名稱，自己取） | 給捷徑自動回報用。打開到關閉的時間會累計成當天的螢幕分鐘數；`wake` 只記當天第一次 |
 | `set_week` | | `main_quest`、`boss_title`、`boss_target`、`boss_baseline` | 每週一設定本週唯一主線與週 Boss |
 | `generate_quests` | | `slots`（例如 `["morning"]`） | 幫今天還沒有任務的時段出任務。有接 AI 用 AI，否則用備用題庫 |
 | `reroll_quest` | `id` | | 換一張。每張只能換一次 |

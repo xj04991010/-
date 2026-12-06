@@ -224,6 +224,14 @@ test('iPhone 捷徑那種純 JSON POST、以及壞掉的內容', () => {
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.result.row.steps, 7654);
   assert.match(app.post(null, 'not json').error, /金鑰不對/);
+
+  // 捷徑在 App 打開／關閉、鬧鐘關掉時自動回報
+  const key = 'aaaaaaaabbbbccccddddeeeeeeeeeeee';
+  assert.strictEqual(app.post(null, JSON.stringify({ action: 'auto_event', key, type: 'app_open', app: 'IG' })).ok, true);
+  const closed = app.post(null, JSON.stringify({ action: 'auto_event', key, type: 'app_close', app: 'IG' }));
+  assert.strictEqual(closed.ok, true);
+  assert.ok(closed.result.counted_minutes >= 0);
+  assert.match(app.post(null, JSON.stringify({ action: 'auto_event', key, type: 'wake' })).result.wake_time, /^\d\d:\d\d$/);
 });
 
 const PHOTO = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-bytes').toString('base64');

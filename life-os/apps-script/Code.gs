@@ -246,7 +246,8 @@ function ctx_() {
   var now = new Date();
   return {
     today: Utilities.formatDate(now, TZ, 'yyyy-MM-dd'),
-    time: Utilities.formatDate(now, TZ, 'HH:mm')
+    time: Utilities.formatDate(now, TZ, 'HH:mm'),
+    sec: Number(Utilities.formatDate(now, TZ, 'ss'))
   };
 }
 
@@ -339,7 +340,7 @@ function writeTable_(ss, name, rows) {
 
 /** 凍結標題列，並把日期與編號欄設成純文字，避免試算表自動改格式 */
 function formatSheets_(ss) {
-  var textColumns = /(^id$|date$|_week$|^last_redeemed$|^time$|^quest_id$|^photo$)/;
+  var textColumns = /(^id$|date$|_week$|^last_redeemed$|time$|^quest_id$|^photo$|^app_open$)/;
   TABLES.forEach(function (name) {
     var sh = ss.getSheetByName(name);
     if (!sh) return;
