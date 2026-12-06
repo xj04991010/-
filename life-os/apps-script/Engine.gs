@@ -49,21 +49,26 @@ var LifeEngine = (function () {
     body: { label: '體魄' },
     radius: { label: '半徑' },
     link: { label: '連結' },
-    order: { label: '秩序' }
+    order: { label: '秩序' },
+    craft: { label: '本事' }
   };
 
-  var ATTR_ALIASES = { '體魄': 'body', '半徑': 'radius', '連結': 'link', '秩序': 'order' };
+  // 做這套系統的初衷。教練出任務、寫總結都以這個為準，使用者可以改（set_purpose）
+  var DEFAULT_PURPOSE = '工作和生活要平衡；工作以外，幫自己累積可以隨時帶走、用得上的能力；把生活過好。';
+
+  var ATTR_ALIASES = { '體魄': 'body', '半徑': 'radius', '連結': 'link', '秩序': 'order', '本事': 'craft', '能力': 'craft' };
 
   var SCHEMA = {
     status: [
       'level', 'title', 'xp', 'coins', 'streak',
-      'body', 'radius', 'link', 'order',
+      'body', 'radius', 'link', 'order', 'craft',
+      'purpose', 'skills',
       'main_quest', 'last_bedsheet_date',
       'boss_title', 'boss_baseline', 'boss_target', 'boss_current', 'boss_week', 'boss_defeated',
       'coins_pending', 'miss_streak', 'streak_hold', 'last_active_date', 'last_rollover_date', 'app_open'
     ],
     quests: ['id', 'date', 'slot', 'title', 'normal', 'hard', 'lazy', 'status', 'chosen_tier', 'user_note', 'xp_awarded', 'attr', 'source'],
-    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg', 'weather', 'temp_max', 'temp_min', 'screen_minutes', 'wake_time'],
+    metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg', 'weather', 'temp_max', 'temp_min', 'screen_minutes', 'wake_time', 'work_minutes', 'daylight_minutes'],
     library: ['category', 'title', 'how', 'source'],
     shop: ['id', 'item', 'cost', 'redeemed_count', 'last_redeemed'],
     collection: ['id', 'date', 'time', 'category', 'name', 'note', 'photo', 'lat', 'lng', 'place', 'weather', 'temp_c', 'quest_id', 'xp_awarded'],
@@ -76,9 +81,10 @@ var LifeEngine = (function () {
     people: { label: '人', attr: 'link' },
     food: { label: '吃的', attr: 'radius' },
     first: { label: '第一次', attr: 'radius' },
+    work: { label: '作品', attr: 'craft' },
     other: { label: '其他', attr: 'radius' }
   };
-  var CATEGORY_ALIASES = { '地點': 'place', '地方': 'place', '人': 'people', '吃的': 'food', '食物': 'food', '第一次': 'first', '其他': 'other' };
+  var CATEGORY_ALIASES = { '地點': 'place', '地方': 'place', '人': 'people', '吃的': 'food', '食物': 'food', '第一次': 'first', '作品': 'work', '成果': 'work', '其他': 'other' };
   var COLLECT_XP = 5;            // 每收一筆現實收藏的經驗值
   var COLLECT_DAILY_REWARDS = 3; // 每天前 3 筆有經驗值，之後照收但不加經驗
 
@@ -254,10 +260,11 @@ var LifeEngine = (function () {
   function defaultStatus() {
     return {
       level: 1, title: LEVELS[0].title, xp: 0, coins: 0, streak: 0,
-      body: 0, radius: 0, link: 0, order: 0,
+      body: 0, radius: 0, link: 0, order: 0, craft: 0,
+      purpose: DEFAULT_PURPOSE, skills: '',
       main_quest: '', last_bedsheet_date: '',
       boss_title: '', boss_baseline: '', boss_target: '', boss_current: '', boss_week: '', boss_defeated: false,
-      coins_pending: 0, miss_streak: 0, streak_hold: 0, last_active_date: '', last_rollover_date: ''
+      coins_pending: 0, miss_streak: 0, streak_hold: 0, last_active_date: '', last_rollover_date: '', app_open: ''
     };
   }
 
@@ -300,7 +307,7 @@ var LifeEngine = (function () {
     Object.keys(d).forEach(function (k) {
       if (!hasValue(s[k])) s[k] = d[k];
     });
-    ['xp', 'coins', 'streak', 'body', 'radius', 'link', 'order', 'coins_pending', 'miss_streak', 'streak_hold'].forEach(function (k) {
+    ['xp', 'coins', 'streak', 'body', 'radius', 'link', 'order', 'craft', 'coins_pending', 'miss_streak', 'streak_hold'].forEach(function (k) {
       s[k] = Math.max(0, num(s[k]));
     });
     ['last_bedsheet_date', 'boss_week', 'last_active_date', 'last_rollover_date'].forEach(function (k) {
@@ -646,7 +653,7 @@ var LifeEngine = (function () {
     for (var i = 0; i < state.metrics.length; i++) {
       if (state.metrics[i].date === date) return state.metrics[i];
     }
-    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '', weather: '', temp_max: '', temp_min: '', screen_minutes: '', wake_time: '' };
+    var row = { date: date, steps: '', sleep_hours: '', workout_minutes: '', screen_hours_week: '', bench_kg: '', row_kg: '', weather: '', temp_max: '', temp_min: '', screen_minutes: '', wake_time: '', work_minutes: '', daylight_minutes: '' };
     state.metrics.push(row);
     state.metrics.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     return row;
@@ -665,6 +672,7 @@ var LifeEngine = (function () {
     if (hasValue(p.screen_hours_week)) values.screen_hours_week = round1(num(p.screen_hours_week, NaN));
     if (hasValue(p.bench_kg)) values.bench_kg = round1(num(p.bench_kg, NaN));
     if (hasValue(p.row_kg)) values.row_kg = round1(num(p.row_kg, NaN));
+    if (hasValue(p.daylight_minutes)) values.daylight_minutes = Math.round(num(p.daylight_minutes, NaN));
 
     var keys = Object.keys(values);
     var weather = text(p.weather).slice(0, 20);
@@ -672,7 +680,7 @@ var LifeEngine = (function () {
     if (hasValue(p.temp_max) && isFinite(num(p.temp_max, NaN))) temps.temp_max = round1(num(p.temp_max));
     if (hasValue(p.temp_min) && isFinite(num(p.temp_min, NaN))) temps.temp_min = round1(num(p.temp_min));
     if (!keys.length && !weather && !Object.keys(temps).length) {
-      fail('至少要帶一個數字（steps、sleep_hours、workout_minutes、screen_hours_week）');
+      fail('至少要帶一個數字（steps、sleep_hours、workout_minutes、daylight_minutes、screen_hours_week）');
     }
     keys.forEach(function (k) {
       if (!isFinite(values[k]) || values[k] < 0) fail(k + ' 要是 0 以上的數字');
@@ -752,12 +760,41 @@ var LifeEngine = (function () {
     }
   }
 
-  /** p：{ type: 'app_open' | 'app_close' | 'wake', app: 'IG' } */
+  var WORK_KEY = '__work';
+  var WORK_CAP_MIN = 16 * 60; // 上班計時最多算 16 小時
+
+  /** 到公司（work_start）和離開公司（work_end）之間的時間，累計成當天的工作分鐘數 */
+  function workEvent(state, ctx, type) {
+    var s = state.status;
+    var open = openApps(s);
+    var now = nowSeconds(ctx);
+    var result = { type: type, counted_minutes: 0 };
+    var from = num(open[WORK_KEY], NaN);
+    if (type === 'work_start') {
+      if (!(isFinite(from) && now >= from && now - from <= WORK_CAP_MIN * 60)) open[WORK_KEY] = now;
+    } else {
+      if (isFinite(from) && now >= from) {
+        var minutes = Math.min(WORK_CAP_MIN, Math.round((now - from) / 60));
+        var row = metricsRow(state, ctx.today);
+        row.work_minutes = Math.round(num(row.work_minutes) + minutes);
+        touch(state, 'metrics');
+        result.counted_minutes = minutes;
+      }
+      delete open[WORK_KEY];
+    }
+    s.app_open = Object.keys(open).length ? JSON.stringify(open) : '';
+    touch(state, 'status');
+    result.today_work_hours = round1(num(metricsRow(state, ctx.today).work_minutes) / 60);
+    return result;
+  }
+
+  /** p：{ type: 'app_open' | 'app_close' | 'wake' | 'work_start' | 'work_end', app: 'IG' } */
   function autoEvent(state, ctx, p) {
     p = p || {};
     var type = text(p.type);
     var s = state.status;
     var row;
+    if (type === 'work_start' || type === 'work_end') return workEvent(state, ctx, type);
 
     if (type === 'wake') {
       row = metricsRow(state, ctx.today);
@@ -767,9 +804,10 @@ var LifeEngine = (function () {
       }
       return { type: type, wake_time: row.wake_time };
     }
-    if (type !== 'app_open' && type !== 'app_close') fail('type 要是 app_open、app_close 或 wake');
+    if (type !== 'app_open' && type !== 'app_close') fail('type 要是 app_open、app_close、wake、work_start 或 work_end');
 
     var app = text(p.app).slice(0, 30) || 'app';
+    if (app === WORK_KEY) app = 'app';
     var open = openApps(s);
     var now = nowSeconds(ctx);
     var result = { type: type, app: app, counted_minutes: 0 };
@@ -798,6 +836,90 @@ var LifeEngine = (function () {
     result.week_hours = round1(total / 60);
     if (hasValue(s.boss_target) && s.boss_week === week && total > 0) s.boss_current = result.week_hours;
     return result;
+  }
+
+  // ───────────────────────── 動作：初衷與要累積的能力 ─────────────────────────
+
+  function skillList(status) {
+    return text(status.skills).split(/[,，、;；\n]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x; }).slice(0, 5);
+  }
+
+  /** p：{ purpose?, skills? }。skills 可以是「英文口說、寫程式」這種字串或陣列，最多 5 項；空字串＝清空。 */
+  function setPurpose(state, ctx, p) {
+    p = p || {};
+    var s = state.status;
+    if (p.purpose !== undefined) s.purpose = text(p.purpose).slice(0, 300) || DEFAULT_PURPOSE;
+    if (p.skills !== undefined) {
+      s.skills = Object.prototype.toString.call(p.skills) === '[object Array]' ? p.skills.join('、') : text(p.skills);
+      s.skills = skillList(s).join('、');
+    }
+    touch(state, 'status');
+    return { purpose: s.purpose, skills: skillList(s) };
+  }
+
+  // ───────────────────────── 動作：每週貼上重量紀錄（固定格式） ─────────────────────────
+
+  var LIFT_PATTERNS = { bench: /臥推|卧推|bench/i, row: /划船|\brow/i };
+
+  /**
+   * 固定格式：一行一筆「日期,動作,公斤,次數」，例如 2026-12-01,臥推,60,8。
+   * 可以請 GPT 把 Hevy 的截圖整理成這個格式。看不懂的行會跳過，不會整份失敗。
+   */
+  function parseLifts(input, today) {
+    var year = String(today || '').slice(0, 4);
+    var byDate = {};
+    var names = { bench: {}, row: {} };
+    var rows = 0, skipped = 0, other = 0;
+    String(input || '').split(/\r?\n/).forEach(function (line) {
+      line = line.trim().replace(/^[-*・]\s*/, '');
+      if (!line || /^```/.test(line)) return;
+      var parts = line.split(/\s*[,，\t|]\s*/);
+      if (parts.length < 3) { skipped += 1; return; }
+      var date = toDateStr(parts[0]);
+      if (!date) {
+        var md = parts[0].match(/^(\d{1,2})[\/.-](\d{1,2})$/);
+        if (md && year) {
+          date = year + '-' + pad(md[1]) + '-' + pad(md[2]);
+          if (date > today) date = (num(year) - 1) + date.slice(4);
+        }
+      }
+      var kg = num(String(parts[2]).replace(/[^\d.]/g, ''), NaN);
+      if (!date || !isFinite(kg) || kg <= 0 || kg > 500) { skipped += 1; return; }
+      rows += 1;
+      var name = text(parts[1]);
+      var lift = LIFT_PATTERNS.bench.test(name) ? 'bench' : LIFT_PATTERNS.row.test(name) ? 'row' : '';
+      if (!lift) { other += 1; return; }
+      names[lift][name] = (names[lift][name] || 0) + 1;
+      var day = byDate[date] || (byDate[date] = { date: date, bench_kg: '', row_kg: '' });
+      var field = lift + '_kg';
+      if (day[field] === '' || kg > day[field]) day[field] = round1(kg);
+    });
+    return {
+      points: Object.keys(byDate).sort().map(function (k) { return byDate[k]; }),
+      rows: rows, skipped: skipped, other: other,
+      bench_names: Object.keys(names.bench), row_names: Object.keys(names.row)
+    };
+  }
+
+  function importLifts(state, ctx, p) {
+    p = p || {};
+    var parsed = parseLifts(p.text || p.csv, ctx.today);
+    if (!parsed.rows) fail('看不懂這份內容。格式是一行一筆：日期,動作,公斤,次數，例如 2026-12-01,臥推,60,8');
+    var changed = 0;
+    parsed.points.forEach(function (pt) {
+      if (pt.date > ctx.today) return;
+      var row = metricsRow(state, pt.date);
+      var before = row.bench_kg + '|' + row.row_kg;
+      if (pt.bench_kg !== '') row.bench_kg = pt.bench_kg;
+      if (pt.row_kg !== '') row.row_kg = pt.row_kg;
+      if (row.bench_kg + '|' + row.row_kg !== before) changed += 1;
+    });
+    if (changed) touch(state, 'metrics');
+    return {
+      rows: parsed.rows, days: parsed.points.length, days_changed: changed,
+      skipped: parsed.skipped, other: parsed.other,
+      bench_names: parsed.bench_names, row_names: parsed.row_names
+    };
   }
 
   function setWeek(state, ctx, p) {
@@ -1389,14 +1511,16 @@ var LifeEngine = (function () {
       weather_today: todayRow && text(todayRow.weather)
         ? { weather: todayRow.weather, temp_max: todayRow.temp_max, temp_min: todayRow.temp_min } : null,
       level: s.level, title: s.title, streak: s.streak, miss_streak: s.miss_streak,
-      attrs: { '體魄': s.body, '半徑': s.radius, '連結': s.link, '秩序': s.order },
+      purpose: s.purpose,
+      skills: skillList(s),
+      attrs: { '體魄': s.body, '半徑': s.radius, '連結': s.link, '秩序': s.order, '本事': s.craft },
       main_quest: s.main_quest,
       boss: hasValue(s.boss_target) ? { title: s.boss_title, target_hours: num(s.boss_target), current_hours: hasValue(s.boss_current) ? num(s.boss_current) : null } : null,
       recent_quests: state.quests.filter(function (q) { return q.date >= since14 && q.date <= today; }).map(function (q) {
         return { date: q.date, slot: q.slot, title: q.title, status: q.status, tier: q.chosen_tier, note: q.user_note };
       }),
       recent_metrics: state.metrics.filter(function (m) { return m.date >= since7 && m.date <= today; }).map(function (m) {
-        return { date: m.date, steps: m.steps, sleep_hours: m.sleep_hours, workout_minutes: m.workout_minutes, screen_hours_week: m.screen_hours_week, screen_minutes: m.screen_minutes, wake_time: m.wake_time, weather: m.weather };
+        return { date: m.date, steps: m.steps, sleep_hours: m.sleep_hours, workout_minutes: m.workout_minutes, screen_hours_week: m.screen_hours_week, screen_minutes: m.screen_minutes, wake_time: m.wake_time, work_minutes: m.work_minutes, daylight_minutes: m.daylight_minutes, weather: m.weather };
       }),
       recent_collection: state.collection.slice(-20).map(function (c) {
         return { date: c.date, category: CATEGORIES[c.category].label, name: c.name, place: c.place, note: c.note, weather: c.weather };
@@ -1447,6 +1571,7 @@ var LifeEngine = (function () {
 
   var AI_PERSONA = '使用者住在台中北屯，正在用一套叫 LIFE OS 的系統把空白時間從手機拉回現實：' +
     '早起喝水曬太陽、一三五重訓（細節用 Hevy 記，不用你排課表）、北屯與台中的生活探索、不喝酒的線下人際接觸、定期家務。' +
+    '他做這件事的初衷寫在 context.purpose：工作和生活要平衡、工作以外累積帶得走的能力、把生活過好。你出的任務和給的建議都要回到這三件事。' +
     '請一律用繁體中文大白話，句子短，不說教、不寫勵志口號。只根據給你的資料說話，資料裡沒有的事不要編。';
 
   /** 出任務用的題目。回傳 { system, user }，外層拿去問 AI。 */
@@ -1464,14 +1589,18 @@ var LifeEngine = (function () {
         ? '6. 你可以上網搜尋。請搜尋台中北屯與附近現在真的有的地點、小店、步道、市集、展覽或近期活動，挑一個他沒去過的寫進任務，用搜尋到的真實名稱。搜不到合適的就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n'
         : '6. 地名只能用你確定真的存在的台中或北屯地點；不確定就用描述的（例如「離家最近、沒走過的那條巷子」），不要編店名。\n') +
       '7. 不要喝酒、不要花大錢、不要危險的事。可以參考 recent_collection 裡他去過、喜歡的東西來延伸。\n' +
-      '8. 只輸出 JSON，不要多餘文字。';
+      '8. 練功任務：context.skills 是他想累積、以後帶得走的能力。skills 有內容時，週二、週四的 evening 出「練功」任務（attr 用 craft）：' +
+      '挑其中一項能力，做出一個留得下來的小成果（一段筆記、一個小作品、一次真的用上的場合），做完可以拍照收進圖鑑。只是看影片、讀文章不算。' +
+      'skills 是空的就不要自己編能力，照一般任務出。\n' +
+      '9. 任務是下班後的生活，不能是工作的延伸（不加班、不回工作訊息）。recent_metrics 裡 work_minutes 很高的那天，任務要更輕、以休息和恢復為主。\n' +
+      '10. 只輸出 JSON，不要多餘文字。';
     var user = '目前狀況：\n' + JSON.stringify(context(state, ctx)) +
       '\n\n請為這些時段各出一張任務：' + slots.map(function (x) { return slotNames[x] || x; }).join('、') +
       '\n這次抽到的題目牌（至少一張任務要用上，其他可用可不用）：「' + twist + '」' +
       (opts.avoid && opts.avoid.length
         ? '\n你剛才出的這些被退回了，因為跟他以前做過的太像，請出完全不同方向的：' + opts.avoid.join('、')
         : '') +
-      '\n\n輸出格式：{"quests":[{"slot":"morning","title":"15 字內的標題","normal":"…","hard":"…","lazy":"…","attr":"body|radius|link|order"}]}';
+      '\n\n輸出格式：{"quests":[{"slot":"morning","title":"15 字內的標題","normal":"…","hard":"…","lazy":"…","attr":"body|radius|link|order|craft"}]}';
     return { system: system, user: user };
   }
 
@@ -1486,10 +1615,13 @@ var LifeEngine = (function () {
     var ask;
     var format;
     if (kind === 'weekly') {
-      ask = '請寫這一週的總結，200 字以內，包含三件事：\n' +
+      ask = '請寫這一週的總結，280 字以內，包含四件事：\n' +
         '① 這週實際做到了什麼（要引用資料裡具體的任務、心得或收藏）\n' +
-        '② 你從資料看出來的一個規律（例如哪個時段最容易漏、睡眠和步數的關係），或是跟前幾週比有什麼變化\n' +
-        '③ 下週只要做的一件具體小事' + memoryAsk;
+        '② 對照他的初衷各講一句：工作和生活有沒有平衡（看 work_minutes、螢幕時間、睡眠）、' +
+        '有沒有累積到帶得走的能力（看 attr 是 craft 的任務和「作品」收藏；skills 是空的就提醒他去填想累積什麼）、' +
+        '生活過得怎樣（運動、出門、家務）。資料裡沒有的那一項就直接說還看不出來，不要猜\n' +
+        '③ 你從資料看出來的一個規律（例如哪個時段最容易漏、睡眠和步數的關係），或是跟前幾週比有什麼變化\n' +
+        '④ 下週只要做的一件具體小事' + memoryAsk;
       format = '{"title":"12 字內的標題","text":"內容","memory":"更新後的長期觀察筆記"}';
     } else if (kind === 'monthly') {
       var firstOfThisMonth = ctx.today.slice(0, 8) + '01';
@@ -1520,8 +1652,8 @@ var LifeEngine = (function () {
       (text(info.place) ? '拍攝地點附近：' + text(info.place) + '。' : '') +
       (text(info.note) ? '他寫的一句話：「' + text(info.note) + '」。' : '') +
       '\n請幫這筆紀錄取一個 10 個字以內的名稱，並分類。' +
-      '\n分類只能選：place（地點、風景、建築）、people（人、聚會）、food（食物、飲料、店）、first（明顯是第一次做的事）、other（其他）。' +
-      '\n輸出格式：{"name":"…","category":"place|people|food|first|other"}';
+      '\n分類只能選：place（地點、風景、建築）、people（人、聚會）、food（食物、飲料、店）、first（明顯是第一次做的事）、work（他自己做出來的作品、筆記、成果）、other（其他）。' +
+      '\n輸出格式：{"name":"…","category":"place|people|food|first|work|other"}';
     return { system: system, user: user };
   }
 
@@ -1647,7 +1779,9 @@ var LifeEngine = (function () {
       makeup_open: todayQuests.some(function (q) { return q.slot === 'makeup' && q.status === 'open'; }),
       main_quest: s.main_quest,
       boss: boss,
-      attrs: { body: s.body, radius: s.radius, link: s.link, order: s.order },
+      attrs: { body: s.body, radius: s.radius, link: s.link, order: s.order, craft: s.craft },
+      purpose: s.purpose,
+      skills: skillList(s),
       week: { start: week, done: weekDone, workouts: workouts, workout_target: WORKOUT_TARGET },
       health: {
         steps: todayRow && hasValue(todayRow.steps) ? num(todayRow.steps) : null,
@@ -1694,7 +1828,7 @@ var LifeEngine = (function () {
    *
    * 達成率的算法：只算「已經有結果」的早起／晚間／北屯副本任務，完成 ÷（完成＋過期作廢）。
    * 今天還沒做的不算、被「換一張」換掉的不算、補考和家務不算。沒有任務的那一週 rate 是 null。
-   * 每週另外給 stars（0 到 3 顆）；各時段、各星期與總計另外給 grade（S／A／B／C／D）。
+   * 每週另外給 stars（0 到 3 顆）、built（那週做出幾件帶得走的東西：練功任務＋作品收藏）、work_hours、avg_daylight、bench_kg、row_kg；各時段、各星期與總計另外給 grade（S／A／B／C／D）。
    */
   function trends(state, ctx, range) {
     var today = ctx.today;
@@ -1727,7 +1861,8 @@ var LifeEngine = (function () {
         start: start, label: (+start.slice(5, 7)) + '/' + (+start.slice(8, 10)),
         given: 0, done: 0, rate: null, stars: 0, lazy: 0, normal: 0, hard: 0, xp: 0,
         collected: 0, workouts: 0, avg_steps: null, avg_sleep: null, screen_hours: null,
-        _steps: 0, _stepDays: 0, _sleep: 0, _sleepDays: 0, _screenMin: 0
+        work_hours: null, avg_daylight: null, bench_kg: null, row_kg: null, built: 0,
+        _steps: 0, _stepDays: 0, _sleep: 0, _sleepDays: 0, _screenMin: 0, _workMin: 0, _light: 0, _lightDays: 0
       });
     }
     var days = [];
@@ -1743,7 +1878,7 @@ var LifeEngine = (function () {
     var byWeekday = weekdayLabels.map(function (l, k) { return { dow: (k + 1) % 7, label: l, given: 0, done: 0, rate: null }; });
     var totals = {
       given: 0, done: 0, rate: null, grade: null, stars: 0, max_stars: 0,
-      active_days: 0, best_streak: 0, collected: 0, xp: 0, steps: 0, walk_km: 0
+      active_days: 0, best_streak: 0, collected: 0, xp: 0, steps: 0, walk_km: 0, built: 0
     };
 
     state.quests.forEach(function (q) {
@@ -1753,6 +1888,7 @@ var LifeEngine = (function () {
       if (q.status === 'done') {
         day.done += 1;
         w.xp += num(q.xp_awarded);
+        if (q.attr === 'craft') { w.built += 1; totals.built += 1; }
       }
       if (!isCore(q) || !isResolved(q)) return;
       var isDone = q.status === 'done';
@@ -1770,6 +1906,7 @@ var LifeEngine = (function () {
       if (!c.date || c.date < first || c.date > today) return;
       var w = weeks[weekIndex[mondayOf(c.date)]];
       w.collected += 1; w.xp += num(c.xp_awarded);
+      if (c.category === 'work') { w.built += 1; totals.built += 1; }
       days[dayIndex[c.date]].collected += 1;
       totals.collected += 1;
     });
@@ -1782,6 +1919,10 @@ var LifeEngine = (function () {
       if (num(m.workout_minutes) > 0) w.workouts += 1;
       if (hasValue(m.screen_hours_week)) w.screen_hours = num(m.screen_hours_week);
       w._screenMin += num(m.screen_minutes);
+      w._workMin += num(m.work_minutes);
+      if (hasValue(m.daylight_minutes)) { w._light += num(m.daylight_minutes); w._lightDays += 1; }
+      if (num(m.bench_kg) > 0 && (w.bench_kg === null || num(m.bench_kg) > w.bench_kg)) w.bench_kg = num(m.bench_kg);
+      if (num(m.row_kg) > 0 && (w.row_kg === null || num(m.row_kg) > w.row_kg)) w.row_kg = num(m.row_kg);
     });
 
     weeks.forEach(function (w) {
@@ -1792,8 +1933,11 @@ var LifeEngine = (function () {
       if (w._stepDays) w.avg_steps = Math.round(w._steps / w._stepDays);
       if (w._sleepDays) w.avg_sleep = round1(w._sleep / w._sleepDays);
       if (w.screen_hours === null && w._screenMin > 0) w.screen_hours = round1(w._screenMin / 60);
+      if (w._workMin > 0) w.work_hours = round1(w._workMin / 60);
+      if (w._lightDays) w.avg_daylight = Math.round(w._light / w._lightDays);
       totals.xp += w.xp;
       delete w._steps; delete w._stepDays; delete w._sleep; delete w._sleepDays; delete w._screenMin;
+      delete w._workMin; delete w._light; delete w._lightDays;
     });
     bySlot.forEach(function (x) { x.rate = rate(x.done, x.given); x.grade = gradeFor(x.rate); });
     byWeekday.forEach(function (x) { x.rate = rate(x.done, x.given); x.grade = gradeFor(x.rate); });
@@ -1864,9 +2008,11 @@ var LifeEngine = (function () {
       ['star3', '三星週', '有一週達成率 90% 以上', 'star', threeStar, 1],
       ['early20', '早起鳥', '早起任務完成 20 次', 'sun', early, 20],
       ['explore10', '北屯探險家', '北屯副本完成 10 次', 'compass', explore, 10],
-      ['hard10', '進階玩家', '選進階版完成 10 次', 'bolt', hard, 10],
+      ['hard10', '進階玩家', '選進階版完成 10 次', 'star', hard, 10],
       ['collect10', '收藏家', '現實收藏滿 10 筆', 'camera', collected, 10],
       ['collect50', '圖鑑大師', '現實收藏滿 50 筆', 'camera', collected, 50],
+      ['built10', '帶得走的十件事', '練功任務加作品收藏，累積 10 件', 'bolt', t.totals.built, 10],
+      ['built50', '一身本事', '練功任務加作品收藏，累積 50 件', 'medal', t.totals.built, 50],
       ['boss', '魔王獵人', '把四大 App 壓到目標時數以下 1 次', 'shield', bossWins, 1],
       ['done100', '百張任務', '累計完成 100 張任務', 'medal', doneAll, 100]
     ];
@@ -1887,6 +2033,8 @@ var LifeEngine = (function () {
     redeem_reward: redeemReward,
     set_week: setWeek,
     auto_event: autoEvent,
+    set_purpose: setPurpose,
+    import_lifts: importLifts,
     add_collect: addCollect,
     add_insight: addInsight,
     set_memory: setMemory,
@@ -1924,7 +2072,8 @@ var LifeEngine = (function () {
     function rand() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
 
     s.xp = 180; s.coins = 135; s.streak = 4; s.last_active_date = addDays(today, -1);
-    s.body = 14; s.radius = 9; s.link = 6; s.order = 17;
+    s.body = 14; s.radius = 9; s.link = 6; s.order = 17; s.craft = 5;
+    s.skills = '英文口說、攝影';
     s.main_quest = '這週去 2 個沒去過的北屯地點';
     s.boss_title = '四大 App 壓到 20 小時以下';
     s.boss_baseline = 31; s.boss_target = 20; s.boss_current = 24.5; s.boss_week = mondayOf(today);
@@ -1952,6 +2101,9 @@ var LifeEngine = (function () {
         w += 1;
       }
       if (dow === 0 && d < today) m.screen_hours_week = screen[weekIndex];
+      var wobble = ((diffDays(start, d) * 37) % 11) / 11; // 固定的小起伏，不動到上面的亂數順序
+      if (dow >= 1 && dow <= 5 && d < today) m.work_minutes = Math.round((10.4 - weekIndex * 0.22 + wobble * 0.9) * 60);
+      m.daylight_minutes = Math.round(6 + weekIndex * 2.5 + wobble * 14);
       state.metrics.push(m);
     }
     var lastRow = state.metrics[state.metrics.length - 1];
@@ -1963,6 +2115,7 @@ var LifeEngine = (function () {
       [-13, '09:40', 'place', '大坑 9 號步道口', '騎車只要 20 分鐘，早上人不多。', 24.1846, 120.7402, '北屯區 東山路二段', '晴天', 21],
       [-8, '19:10', 'people', '飲料店的店員', '問了一句「這個好喝嗎」，還被多推薦一款。', 24.1712, 120.6889, '北屯區 崇德路二段', '多雲', 19],
       [-6, '12:20', 'food', '敦化路的老麵店', '乾麵加滷蛋，下次帶朋友來。', 24.1785, 120.6731, '北屯區 敦化路一段', '陰天', 20],
+      [-4, '21:15', 'work', '第一段英文自我介紹錄音', '錄了三次，第三次沒有看稿。', '', '', '', '', ''],
       [-2, '20:05', 'first', '划船第一次加到 50 公斤', '', '', '', '', '', ''],
       [-1, '17:30', 'place', '四張犁公園', '傍晚很多人遛狗，跟一位阿伯聊了他的柴犬。', 24.1803, 120.7068, '北屯區 后庄路', '大致晴朗', 22]
     ].forEach(function (x, i) {
@@ -1999,7 +2152,8 @@ var LifeEngine = (function () {
     var historyTitles = {
       morning: ['早起喝水曬太陽', '起床先動一動', '手機晚點再滑', '出門買早餐'],
       evening: ['不喝酒的線下接觸', '晚餐後出門走走', '整理一個小角落', '傳訊息約一個人'],
-      explore: ['北屯副本：走一條沒走過的路', '北屯副本：找一個公園', '北屯副本：傳統市場', '北屯副本：往高處走']
+      explore: ['北屯副本：走一條沒走過的路', '北屯副本：找一個公園', '北屯副本：傳統市場', '北屯副本：往高處走'],
+      craft: ['練功：錄一段英文自我介紹', '練功：拍三張同主題的照片', '練功：用英文寫今天的三句話', '練功：修一張照片並寫下調了什麼']
     };
     var history = [];
     for (var hd = start; hd < today; hd = addDays(hd, 1)) {
@@ -2011,13 +2165,14 @@ var LifeEngine = (function () {
       slotsOfDay.forEach(function (sl) {
         if (pastKeys[hd + sl]) return;
         var workout = sl === 'evening' && (hDow === 1 || hDow === 3 || hDow === 5);
-        var list = historyTitles[sl];
+        var practice = sl === 'evening' && (hDow === 2 || hDow === 4);
+        var list = historyTitles[practice ? 'craft' : sl];
         var done = rand() < (sl === 'morning' ? chance - 0.1 : chance + (workout ? 0.2 : 0)) || hd >= addDays(today, -4);
         var roll = rand();
         var tier = roll < 0.3 - hWeek * 0.03 ? 'lazy' : roll < 0.8 ? 'normal' : 'hard';
         history.push({
           date: hd, slot: sl, title: workout ? '重訓：照 Hevy 課表練' : list[Math.floor(rand() * list.length)],
-          status: done ? 'done' : 'void', tier: done ? tier : ''
+          status: done ? 'done' : 'void', tier: done ? tier : '', craft: practice
         });
       });
     }
@@ -2026,7 +2181,7 @@ var LifeEngine = (function () {
         id: formatQuestId(i + 1), date: h.date, slot: h.slot, title: h.title,
         normal: '照著做一次', hard: '多做一輪，或加一點難度', lazy: '只做 3 分鐘就收工',
         status: h.status, chosen_tier: h.tier, user_note: '', xp_awarded: h.tier ? TIERS[h.tier].xp : 0,
-        attr: defaultAttr(h.slot, h.date), source: 'pool'
+        attr: h.craft ? 'craft' : defaultAttr(h.slot, h.date), source: 'pool'
       });
     });
     var historyCount = history.length;
@@ -2082,6 +2237,8 @@ var LifeEngine = (function () {
     publicState: publicState,
     parseCsv: parseCsv,
     parseHevyCsv: parseHevyCsv,
+    parseLifts: parseLifts,
+    DEFAULT_PURPOSE: DEFAULT_PURPOSE,
     weatherLabel: weatherLabel,
     dueSlots: dueSlots,
     pickTwist: pickTwist,

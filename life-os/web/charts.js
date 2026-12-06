@@ -746,7 +746,7 @@ var LifeCharts = (function () {
       hi = opts.max || Math.ceil(hiV / step - 1e-9) * step;
     }
 
-    var H = 158, L = 36, R = 16, T = 26, B = 24;
+    var H = 164, L = 36, R = 16, T = 32, B = 24; // 上方留夠空間，終點的數字永遠放得下
     var iw = W - L - R, ih = H - T - B;
     var n = pts.length;
     function X(i) { return L + (n === 1 ? iw / 2 : iw * i / (n - 1)); }

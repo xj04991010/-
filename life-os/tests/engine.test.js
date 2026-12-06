@@ -187,7 +187,7 @@ test('屬性：一三五晚間算體魄，可用 attr 指定', () => {
   E.run(s, ctx(), 'complete_quest', { id: a.id, tier: 'hard' });
   E.run(s, ctx(), 'complete_quest', { id: b.id, tier: 'normal' });
   E.run(s, ctx(), 'complete_quest', { id: c.id, tier: 'lazy' });
-  assert.deepStrictEqual(E.view(s, ctx()).attrs, { body: 3, radius: 2, link: 1, order: 0 });
+  assert.deepStrictEqual(E.view(s, ctx()).attrs, { body: 3, radius: 2, link: 1, order: 0, craft: 0 });
 });
 
 test('數據與週 Boss：週間只扣血，週日達標才算打倒', () => {
@@ -403,7 +403,7 @@ test('成就徽章：從紀錄算出進度，沒拿到的也會列出來', () =>
   const now = ctx('2026-12-06', '20:00');
   const fresh = E.createInitialState(now);
   const none = E.badges(fresh, now);
-  assert.strictEqual(none.length, 12);
+  assert.strictEqual(none.length, 14);
   assert.ok(none.every((b) => !b.done && b.value === 0 && b.goal > 0 && b.name && b.desc && b.icon));
 
   const demo = E.createDemoState(now);
@@ -457,4 +457,55 @@ test('手機自動回報：App 打開到關閉的時間自動累計成螢幕時�
   assert.deepStrictEqual([s.status.xp - xpBefore, s.status.coins - coinsBefore], [50, 50]);
   const t = E.trends(s, ctx(E.util.addDays(D, 7), '07:00'), 4);
   assert.strictEqual(t.weeks[2].screen_hours, 2.7);
+});
+
+test('初衷與要累積的能力：存得起來、會交給教練；練功任務和作品算進「帶得走的東西」', () => {
+  const s = fresh();
+  assert.strictEqual(E.view(s, ctx()).purpose, E.DEFAULT_PURPOSE);
+  const set = E.run(s, ctx(), 'set_purpose', { skills: '英文口說，寫程式、 攝影' });
+  assert.deepStrictEqual(set.skills, ['英文口說', '寫程式', '攝影']);
+  assert.deepStrictEqual(E.context(s, ctx()).skills, ['英文口說', '寫程式', '攝影']);
+  assert.match(E.context(s, ctx()).purpose, /帶走/);
+  assert.match(E.questPrompt(s, ctx(), ['evening'], '題目牌').system, /練功/);
+  assert.match(E.reviewPrompt(s, ctx(), 'weekly').user, /初衷/);
+
+  const q = add(s, ctx(), { slot: 'evening', title: '練功：錄一段英文', attr: '本事' });
+  E.run(s, ctx(), 'complete_quest', { id: q.id, tier: 'normal' });
+  E.run(s, ctx(), 'add_collect', { note: '第一段錄音', category: '作品' });
+  const v = E.view(s, ctx());
+  assert.strictEqual(v.attrs.craft, 2 + 1);
+  const t = E.trends(s, ctx(), 4);
+  assert.deepStrictEqual([t.weeks[3].built, t.totals.built], [2, 2]);
+});
+
+test('自動記工時、日光時間；每週貼上固定格式的重量紀錄', () => {
+  const s = fresh();
+  const at = (time) => ({ today: D, time, sec: 0 });
+  E.run(s, at('09:02'), 'auto_event', { type: 'work_start' });
+  E.run(s, at('09:30'), 'auto_event', { type: 'work_start' }); // 重複送不重新起算
+  const out = E.run(s, at('18:32'), 'auto_event', { type: 'work_end' });
+  assert.deepStrictEqual([out.counted_minutes, out.today_work_hours], [570, 9.5]);
+  assert.strictEqual(E.run(s, at('19:00'), 'auto_event', { type: 'work_end' }).counted_minutes, 0);
+  E.run(s, at('22:00'), 'log_metrics', { daylight_minutes: 34 });
+
+  const text = [
+    '```',
+    '日期,動作,公斤,次數',
+    '2026-12-01,臥推,60,8',
+    '2026-12-01，臥推，62.5kg，5',
+    '12/3 , Bent Over Row (Barbell) , 50 , 10',
+    '2026-12-03,深蹲,80,5',
+    '亂七八糟的一行',
+    '```'
+  ].join('\n');
+  const r = E.run(s, at('22:05'), 'import_lifts', { text });
+  assert.deepStrictEqual([r.rows, r.days, r.days_changed, r.other, r.skipped], [4, 2, 2, 1, 2]);
+  assert.strictEqual(s.metrics.find((m) => m.date === '2026-12-01').bench_kg, 62.5);
+  assert.strictEqual(s.metrics.find((m) => m.date === '2026-12-03').row_kg, 50);
+  assert.strictEqual(E.run(s, at('22:06'), 'import_lifts', { text }).days_changed, 0, '重複貼不會多出資料');
+  assert.throws(() => E.run(s, at('22:07'), 'import_lifts', { text: '你好' }), /日期,動作,公斤,次數/);
+
+  const t = E.trends(s, at('23:00'), 4);
+  assert.deepStrictEqual([t.weeks[3].work_hours, t.weeks[3].avg_daylight], [9.5, 34]);
+  assert.deepStrictEqual([t.weeks[2].bench_kg, t.weeks[2].row_kg], [62.5, 50]);
 });

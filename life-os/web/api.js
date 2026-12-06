@@ -21,14 +21,19 @@ var LifeApi = (function () {
     try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
   }
 
-  /** 目前的連線設定：{ url, key }，沒設定過就是空字串 */
+  /**
+   * 目前的連線設定：{ url, key, device }，沒設定過就是空字串。
+   * device 是這支手機配對後拿到的通行碼（見 pairFromUrl）；有它就不需要 key。
+   */
   function getSettings() {
     var s = readJson(SETTINGS_KEY) || {};
-    return { url: s.url || '', key: s.key || '' };
+    return { url: s.url || '', key: s.key || '', device: s.device || '' };
   }
 
-  function saveSettings(url, key) {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ url: String(url || '').trim(), key: String(key || '').trim() }));
+  function saveSettings(url, key, device) {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      url: String(url || '').trim(), key: String(key || '').trim(), device: String(device || '').trim()
+    }));
   }
 
   function clearSettings() {
@@ -37,7 +42,44 @@ var LifeApi = (function () {
 
   function isDemo() {
     var s = getSettings();
-    return !(s.url && s.key);
+    return !(s.url && (s.key || s.device));
+  }
+
+  /** 這支手機是不是已經配對過 */
+  function isPaired() {
+    var s = getSettings();
+    return !!(s.url && s.device);
+  }
+
+  /**
+   * 配對這支手機：打開後端產生的連結 https://你的網址/#pair=<配對碼>&api=<Apps Script 網址> 時呼叫。
+   * 畫面啟動時先呼叫這個。回傳 Promise：
+   *   null                      網址上沒有配對碼，照常啟動
+   *   { ok: true, replaced }    配對成功，之後這支手機不用再登入（replaced：有沒有把舊手機擠掉）
+   *   { ok: false, error }      配對失敗，把 error 顯示給使用者
+   */
+  function pairFromUrl() {
+    var h = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
+    var code = h.get('pair');
+    var url = h.get('api');
+    if (!code || !url) return Promise.resolve(null);
+    history.replaceState(null, '', location.pathname + location.search);
+    var name = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '手機';
+    return fetch(url, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'pair', code: code, name: name })
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (out) {
+        if (!out || !out.ok) return { ok: false, error: (out && out.error) || '配對失敗，請重新產生一條配對連結' };
+        saveSettings(url, '', out.result.device_token);
+        return { ok: true, replaced: !!out.result.replaced };
+      })
+      .catch(function () {
+        return { ok: false, error: '連不上伺服器，請檢查網路後重新產生一條配對連結' };
+      });
   }
 
   /**
@@ -105,11 +147,13 @@ var LifeApi = (function () {
   function callRemote(action, payload) {
     var s = getSettings();
     var request;
-    if (action === 'state') {
+    // 配對過的手機一律用 POST，通行碼不會出現在網址上
+    if (action === 'state' && !s.device) {
       var sep = s.url.indexOf('?') >= 0 ? '&' : '?';
       request = fetch(s.url + sep + 'action=state&key=' + encodeURIComponent(s.key), { redirect: 'follow' });
     } else {
-      var body = { action: action, key: s.key };
+      var body = { action: action };
+      if (s.device) body.device = s.device; else body.key = s.key;
       Object.keys(payload || {}).forEach(function (k) { body[k] = payload[k]; });
       // 用 text/plain 送，瀏覽器才不會先發預檢請求（Apps Script 不回應預檢）
       request = fetch(s.url, {
@@ -242,6 +286,8 @@ var LifeApi = (function () {
     clearSettings: clearSettings,
     importSettingsFromUrl: importSettingsFromUrl,
     isDemo: isDemo,
+    isPaired: isPaired,
+    pairFromUrl: pairFromUrl,
     resetDemo: resetDemo,
     now: now,
     load: function () { return call('state'); },

@@ -45,6 +45,7 @@ function boot(now) {
   const files = [];
   const ai = { calls: [], reply: null, status: 200, searchStatus: 200 };
   const cache = {};
+  const uuids = [];
   const net = { weather: true };
   const clock = { now: now || '2026-12-07T04:00:00Z' }; // 台北 12:00，週一
   const ss = {
@@ -64,12 +65,15 @@ function boot(now) {
   const sandbox = {
     Date: FakeDate, JSON, Math, Object, String, Number, Array, Error, isFinite, parseInt, isNaN,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => ({ alert() {} }) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
-    CacheService: { getScriptCache: () => ({ get: (k) => (k in cache ? cache[k] : null), put: (k, v) => { cache[k] = v; } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => (k in cache ? cache[k] : null), put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ text: t, setMimeType() { return this; } }) },
     Utilities: {
-      formatDate: fmt, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      formatDate: (d, tz, pattern) => (pattern === 'ss' ? '00' : fmt(d, tz, pattern)),
+      getUuid: () => (uuids.length ? uuids.shift() : 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'),
+      DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (alg, str) => Array.from(require('node:crypto').createHash(alg).update(str, 'utf8').digest()).map((b) => (b > 127 ? b - 256 : b)),
       base64Decode: (b) => Buffer.from(b, 'base64'), newBlob: (bytes, mime, name) => ({ bytes, mime, name })
     },
     UrlFetchApp: {
@@ -108,6 +112,7 @@ function boot(now) {
       })
     },
     ScriptApp: {
+      getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/XYZ/exec' }),
       getProjectTriggers: () => triggers.slice(), deleteTrigger(t) { triggers.splice(triggers.indexOf(t), 1); },
       newTrigger: (fn) => ({ timeBased() { return this; }, everyMinutes() { return this; }, create() { triggers.push({ getHandlerFunction: () => fn }); } })
     },
@@ -120,7 +125,7 @@ function boot(now) {
   const KEY = 'aaaaaaaabbbbccccddddeeeeeeeeeeee';
   const get = (params) => JSON.parse(sandbox.doGet({ parameter: Object.assign({ key: KEY }, params) }).text);
   const post = (body, raw) => JSON.parse(sandbox.doPost({ parameter: {}, postData: { contents: raw || JSON.stringify(Object.assign({ key: KEY }, body)) } }).text);
-  return { sandbox, sheets, props, pushes, triggers, files, ai, net, cache, clock, get, post };
+  return { sandbox, sheets, props, pushes, triggers, files, ai, net, cache, clock, uuids, get, post };
 }
 
 test('還沒 setup、金鑰錯、用 GET 改資料都會被擋', () => {
@@ -499,4 +504,51 @@ test('長期教練：週總結會更新長期觀察筆記，之後每次都帶�
   // 自己改寫、清空
   assert.strictEqual(app.post({ action: 'set_memory', text: '・我其實比較喜歡晚上運動' }).view.coach_memory, '・我其實比較喜歡晚上運動');
   assert.strictEqual(app.post({ action: 'set_memory', text: '' }).view.coach_memory, '');
+});
+
+test('只認一支手機：配對連結只能用一次、會過期；配對後不用金鑰；重新配對舊手機就失效', () => {
+  const app = boot();
+  app.sandbox.setup();
+  Object.assign(app.props, { LINE_CHANNEL_ACCESS_TOKEN: 't', LINE_USER_ID: 'U1', WEB_APP_URL: 'https://lifeos.example/app/' });
+  const raw = (body) => app.post(null, JSON.stringify(body));
+  const codeFrom = (msg) => msg.match(/#pair=([0-9a-f]+)&api=/)[1];
+
+  app.uuids.push('11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222');
+  const msg = app.sandbox.pairPhone();
+  assert.match(msg, /^用你要綁定的那支手機/);
+  assert.match(msg, /https:\/\/lifeos\.example\/app\/#pair=[0-9a-f]{24}&api=https%3A%2F%2Fscript\.google\.com/);
+  assert.strictEqual(app.pushes.at(-1).body.messages[0].text, msg, '連結傳到自己的 LINE');
+  assert.ok(!JSON.stringify(app.cache).includes(codeFrom(msg)), '後端只存配對碼的指紋');
+
+  assert.match(raw({ action: 'pair', code: 'wrong' }).error, /用過或過期/);
+  app.uuids.push('33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444');
+  const paired = raw({ action: 'pair', code: codeFrom(msg), name: 'iPhone' });
+  assert.strictEqual(paired.ok, true);
+  const token = paired.result.device_token;
+  assert.strictEqual(token.length, 64);
+  assert.strictEqual(paired.result.replaced, false);
+  assert.ok(!JSON.stringify(app.props).includes(token), '後端只存通行碼的指紋');
+  assert.match(raw({ action: 'pair', code: codeFrom(msg) }).error, /用過或過期/, '同一條連結不能用第二次');
+
+  // 配對過的手機不用金鑰；亂猜的通行碼進不來
+  assert.strictEqual(raw({ action: 'state', device: token }).ok, true);
+  assert.strictEqual(raw({ action: 'add_quest', device: token, slot: 'morning', title: '早起喝水' }).ok, true);
+  assert.match(raw({ action: 'state', device: 'f'.repeat(64) }).error, /沒有被綁定/);
+  assert.match(raw({ action: 'state' }).error, /金鑰不對/);
+
+  // 換一支手機配對：舊的那支失效
+  app.uuids.push('55555555-5555-5555-5555-555555555555', '66666666-6666-6666-6666-666666666666',
+    '77777777-7777-7777-7777-777777777777', '88888888-8888-8888-8888-888888888888');
+  const again = raw({ action: 'pair', code: codeFrom(app.sandbox.pairPhone()) });
+  assert.strictEqual(again.result.replaced, true);
+  assert.match(raw({ action: 'state', device: token }).error, /沒有被綁定/);
+  assert.strictEqual(raw({ action: 'state', device: again.result.device_token }).ok, true);
+
+  // 手機掉了：解除綁定
+  app.sandbox.unpairPhone();
+  assert.match(raw({ action: 'state', device: again.result.device_token }).error, /沒有被綁定/);
+
+  // 亂試太多次會被擋
+  for (let i = 0; i < 5; i++) raw({ action: 'pair', code: 'guess' + i });
+  assert.match(raw({ action: 'pair', code: 'guess' }).error, /試太多次/);
 });

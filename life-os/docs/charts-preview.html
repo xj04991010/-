@@ -55,6 +55,10 @@
   .card h2 { font-size: 16px; font-weight: 900; margin: 0; }
   .card p.note { margin: 2px 0 12px; color: var(--soft); font-size: 12px; line-height: 1.5; font-weight: 500; }
   .card h3 { font-size: 13px; font-weight: 800; margin: 16px 0 6px; }
+  .chapter { margin: 10px 2px -6px; font-size: 19px; font-weight: 900; }
+  .chapter small { display: block; font-size: 12px; font-weight: 600; color: var(--soft); margin-top: 1px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+  .chips span { padding: 3px 11px; border-radius: 13px; border: 2px solid var(--lc-line, #3A2B52); background: var(--mint); color: #3A2B52; font-size: 12px; font-weight: 800; }
   .fact { margin: 10px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--lc-empty, #F1ECFA); font-size: 13px; font-weight: 600; line-height: 1.5; }
 </style>
 </head>
@@ -80,11 +84,19 @@
 
   <section class="card"><h2>關卡地圖</h2><p class="note" id="mapNote"></p><div id="map"></div></section>
   <section class="card"><h2>集章本</h2><p class="note">一天一個章，做越多張章越大。整週都有章就多一頂皇冠。</p><div id="stamps"></div></section>
+  <h2 class="chapter">平衡<small>工作和生活，哪邊佔得多</small></h2>
   <section class="card"><h2>本週魔王</h2><p class="note">四大 App 的使用時間就是牠的血。點牠一下試試。</p><div id="boss"></div><h3>每週使用時間</h3><div id="screen"></div></section>
+  <section class="card"><h2>每週工作幾小時</h2><p class="note">到公司、離開公司時手機自動記，不用打卡。</p><div id="work"></div><p class="fact" id="balance"></p></section>
+
+  <h2 class="chapter">累積<small>工作以外，帶得走的能力</small></h2>
+  <section class="card"><h2>每週做出幾件帶得走的東西</h2><p class="note">練功任務和收進圖鑑的作品，一件一塊。</p><div class="chips" id="skills"></div><div id="built"></div></section>
+
+  <h2 class="chapter">生活<small>把日子過好</small></h2>
   <section class="card"><h2>三個時段的戰績</h2><p class="note">能量條是達成率，右邊是評等（S 最高）。</p><div id="slots"></div></section>
   <section class="card"><h2>星期幾最穩、哪天最常漏</h2><p class="note">柱子越高，那天越穩。</p><div id="weekday"></div></section>
   <section class="card"><h2>每週疊了幾塊積木</h2><p class="note">一張任務一塊。保底變少、一般與進階變多，代表不只是在撐連勝。</p><div id="tiers"></div></section>
-  <section class="card"><h2>體力</h2><p class="note">來自 Apple 健康，自動進來。</p><h3>每週平均睡眠</h3><div id="sleep"></div><h3>每週平均步數</h3><div id="steps"></div><p class="fact" id="walk"></p></section>
+  <section class="card"><h2>體力</h2><p class="note">來自 Apple 健康與 Apple Watch，自動進來。</p><h3>每週平均睡眠</h3><div id="sleep"></div><h3>每天曬到太陽幾分鐘</h3><div id="daylight"></div><h3>每週平均步數</h3><div id="steps"></div><p class="fact" id="walk"></p></section>
+  <section class="card"><h2>力量</h2><p class="note">每週最重的一組。每週把 GPT 整理好的紀錄貼進來一次。</p><h3>臥推</h3><div id="bench"></div><h3>划船</h3><div id="row"></div></section>
   <section class="card"><h2>徽章牆</h2><p class="note" id="badgeNote"></p><div id="badges"></div></section>
 </main>
 
@@ -157,6 +169,25 @@
       points: t.weeks.map(function (w) { return { label: w.label, value: w.screen_hours, tip: w.label + ' 那週' }; }),
       empty: '累積兩週的數字後，這裡會畫出走勢。'
     });
+    LifeCharts.line($('work'), {
+      name: '每週工時', unit: ' 小時', decimals: 1, zoom: true, color: 'var(--lc-coral, #FF8A7A)',
+      points: t.weeks.map(function (w) { return { label: w.label, value: w.work_hours, tip: w.label + ' 那週' }; }),
+      empty: '設好「到公司／離開公司」的捷徑後，這裡會畫出每週工時。'
+    });
+    var last = t.weeks[t.weeks.length - 2] || {};
+    $('balance').textContent = last.work_hours
+      ? '上週工作 ' + last.work_hours + ' 小時' + (last.screen_hours ? '、四大 App ' + last.screen_hours + ' 小時' : '') + '、完成 ' + last.done + ' 張任務。'
+      : '還沒有工時紀錄。';
+
+    var chips = $('skills');
+    chips.textContent = '';
+    view.skills.forEach(function (name) { var c = document.createElement('span'); c.textContent = name; chips.appendChild(c); });
+    LifeCharts.stack($('built'), {
+      name: '每週累積', unit: ' 件', series: ['練功與作品'],
+      items: t.weeks.map(function (w) { return { label: w.label, values: [w.built], tip: w.label + ' 那週' }; }),
+      empty: '到設定填上想累積的能力，教練會在週二、週四出練功任務。'
+    });
+
     LifeCharts.gauges($('slots'), {
       name: '各時段達成率',
       rows: t.by_slot.map(function (s) {
@@ -176,6 +207,18 @@
       name: '平均睡眠', unit: ' 小時', decimals: 1, zoom: true, color: 'var(--lc-mint, #62D9B0)',
       points: t.weeks.map(function (w) { return { label: w.label, value: w.avg_sleep, tip: w.label + ' 那週' }; }),
       empty: '接上 iPhone 捷徑後，這裡會出現每週睡眠。'
+    });
+    LifeCharts.line($('daylight'), {
+      name: '平均日光時間', unit: ' 分鐘', color: 'var(--lc-gold, #FFD44D)',
+      points: t.weeks.map(function (w) { return { label: w.label, value: w.avg_daylight, tip: w.label + ' 那週' }; }),
+      empty: '戴著 Apple Watch 出門，這裡會出現每天曬到太陽的時間。'
+    });
+    ['bench', 'row'].forEach(function (k) {
+      LifeCharts.line($(k), {
+        name: k === 'bench' ? '臥推' : '划船', unit: ' 公斤', decimals: 1, zoom: true, color: 'var(--lc-grape, #B79CFF)',
+        points: t.weeks.map(function (w) { return { label: w.label, value: w[k + '_kg'], tip: w.label + ' 那週最重的一組' }; }),
+        empty: '每週把 GPT 整理好的重量紀錄貼進來，這裡會畫出走勢。'
+      });
     });
     LifeCharts.line($('steps'), {
       name: '平均步數', unit: ' 步', zoom: true,

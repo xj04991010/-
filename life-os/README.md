@@ -3,6 +3,20 @@
 把空白時段從演算法拉回現實：早起喝水曬太陽、一三五重訓、北屯探索、不喝酒的線下接觸、定期家務，
 全部做成任務，完成就拿經驗值和系統幣。重訓現場紀錄繼續用 Hevy。
 
+## 初衷
+
+**工作和生活要平衡；工作以外，幫自己累積可以隨時帶走、用得上的能力；把生活過好。**
+
+整套系統都對著這三件事：
+
+| 初衷 | 系統怎麼對應 | 資料怎麼來 |
+|---|---|---|
+| 平衡 | 每週工時、下班後四大 App 用多久（週 Boss）、睡眠。工時高的那天任務會自動變輕；任務不會是工作的延伸 | 手機自動記 |
+| 累積 | 你填上想累積的能力，週二、週四晚上出「練功」任務：每次做出一件留得下來的小成果，拍照收進圖鑑的「作品」。第五個屬性「本事」 | 完成任務、拍照 |
+| 生活 | 早起、重訓、北屯探索、線下接觸、家務 | 完成任務、Apple 健康與 Apple Watch |
+
+教練每週的總結會對著這三件事各講一句。初衷和想累積的能力隨時可以改（`set_purpose`）。
+
 四個核心：
 
 - **任務系統**：每天的任務由 AI 出題。它會上網搜尋北屯和台中現在真的有的地點、小店、活動，看當天天氣，並拿到你以前做過的任務和去過的地方清單，
@@ -24,7 +38,8 @@
 | AI（Gemini）出任務／總結／照片取名、天氣、地名、照片存雲端硬碟 | 完成，模擬測試 |
 | 前端資料層（試玩模式／正式模式、拍照壓縮、定位） | 完成 |
 | 遊戲風圖表元件＋長期追蹤資料（每週星星、評等、徽章） | 完成，有測試 |
-| 手機自動回報（App 打開／關閉計時、起床時間） | 完成，有測試；捷徑端還沒在真的手機上試過 |
+| 手機自動回報（App 打開／關閉計時、起床時間、工時、日光時間） | 完成，有測試；捷徑端還沒在真的手機上試過 |
+| 只認一支手機的登入（配對連結） | 完成，模擬測試 |
 | **前端 4 分頁畫面（PWA）** | **待製作** → 在本機用 Codex CLI 做，見下一節 |
 
 > 後端全部只用「模擬的 Google 服務」測過，還沒在真的 Google 帳號上跑過。Gemini、Open-Meteo 天氣、Google 地圖地名、
@@ -51,6 +66,7 @@ codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS
 ```
 life-os/
 ├─ AGENTS.md               給 AI 開發助手的工作守則
+├─ firebase.json           Firebase Hosting 設定（把 web/ 放上 Google 免費空間）
 ├─ docs/FRONTEND_BRIEF.md  前端畫面規格（交給 Codex）
 ├─ docs/AUTOMATION.md      哪些資料可以自動進來、捷徑怎麼設
 ├─ docs/charts-preview.html 遊戲風圖表示範頁（直接用瀏覽器打開）
@@ -79,7 +95,7 @@ life-os/
    複製結尾是 `/exec` 的網址，這就是 API 網址。之後改程式要「管理部署作業 → 編輯 → 新版本」才會生效。
 5. **測試**：瀏覽器開 `你的網址?action=state&key=你的金鑰`，看到 `{"ok":true,...}` 就成功了。
 
-> 金鑰等於這份資料的密碼，不要貼到公開的地方。要換金鑰：專案設定 → 指令碼屬性 → 刪掉 `API_KEY` → 再跑一次 `setup`。
+> 金鑰等於這份資料的密碼，只給 iPhone 捷徑和你自己的 GPT 用，不要貼到公開的地方。手機上的 App 不用金鑰，用下面的「配對」。要換金鑰：專案設定 → 指令碼屬性 → 刪掉 `API_KEY` → 再跑一次 `setup`。
 
 ### 接上 AI（選用，但隨機任務、總結、照片取名都靠它）
 
@@ -120,11 +136,34 @@ life-os/
 
 之後只要有「今天的新任務」出現（API 新增、Gemini 直接寫表、系統自動開的補考與洗床單），就會推一張卡片。早上 7 點前不推。
 
-### 前端部署
+### 前端部署：放到 Google 的免費空間（Firebase Hosting）
 
-前端做好後，`web/` 整個資料夾就是一個靜態網站。Cloudflare Pages 或 Vercel 連這個 repo，
-根目錄設 `life-os/web`、不需要建置指令。iPhone 用 Safari 打開 → 分享 → 加入主畫面，
-然後在 App 裡的設定填入 API 網址與金鑰（或直接開 `https://你的網址/?api=<API 網址>&key=<金鑰>` 一次帶入）。
+`web/` 整個資料夾就是一個靜態網站，放在 Google 的 Firebase Hosting（免費方案有 10 GB 空間，個人用綽綽有餘；流量額度以官方價目頁為準）。
+設定檔 `firebase.json` 已經寫好。在自己的電腦上：
+
+```bash
+npm install -g firebase-tools
+firebase login                      # 用你的 Google 帳號登入
+cd life-os
+firebase deploy --only hosting --project <你的 Firebase 專案 ID>
+```
+
+（先到 console.firebase.google.com 建一個專案，不用開任何付費功能。）部署完會得到 `https://<專案 ID>.web.app`，
+把它填進 Apps Script 的指令碼屬性 `WEB_APP_URL`。
+
+### 只讓你這支手機登入
+
+網頁本身任何人都打得開，但**沒有配對過的手機讀不到任何資料**，只會看到試玩模式。配對方式：
+
+1. Apps Script 編輯器 → 上方函式選 `pairPhone` → 執行。只有登入你 Google 帳號的人做得到這一步。
+2. 你的 LINE 會收到一條連結（沒接 LINE 就到「執行記錄」複製）。**10 分鐘內有效，只能用一次。**
+3. 用你的 iPhone 在 Safari 打開那條連結 → 配對完成 → 分享 → 加入主畫面。之後不用再登入。
+
+- 一次只認一支手機：再配對另一支，原本那支立刻失效。
+- 手機掉了：編輯器執行 `unpairPhone`，那支手機就進不來。
+- 後端只存通行碼的指紋，試算表和指令碼屬性裡都看不到通行碼本身；亂猜配對碼 5 次會被鎖 10 分鐘。
+- 加到主畫面之前先配對：iPhone 的主畫面 App 和 Safari 的儲存空間是分開的，如果先加到主畫面，請在主畫面 App 裡再開一次配對連結
+  （或在設定頁貼上連結）。這一點要在你的手機上實測。
 
 ## 數據接通（Phase 2）
 
@@ -135,13 +174,17 @@ life-os/
   { "action": "log_metrics", "key": "你的金鑰", "steps": 8123, "sleep_hours": 7.2, "workout_minutes": 55 }
   ```
   睡眠如果只拿得到分鐘，改傳 `sleep_minutes`。Hevy 免費版會把訓練同步到 Apple 健康，所以有沒有去練會跟著進來。
+- **曬太陽**：有 Apple Watch 的話，同一筆多帶 `daylight_minutes`（健康 App 的「日光下時間」）。
+- **工時**：捷徑「抵達公司」送 `{ "action": "auto_event", "key": "…", "type": "work_start" }`，「離開公司」送 `work_end`。
 - **起床時間**：同一條自動化多送一筆 `{ "action": "auto_event", "key": "…", "type": "wake" }`。
 - **四大 App 使用時間**：每個 App 設「打開時」送 `app_open`、「關閉時」送 `app_close`：
   ```json
   { "action": "auto_event", "key": "你的金鑰", "type": "app_open", "app": "IG" }
   ```
   後端把中間的時間加起來，週 Boss 的血條每天自己動，換週時自動結算（達標＋50 經驗、＋50 系統幣）。不用再每週回報。
-- **備用**：臥推／划船重量曲線仍可手動匯入 Hevy CSV；螢幕時間也仍可用 `log_metrics` 的 `screen_hours_week` 手動回報（手動的優先）。
+- **臥推／划船重量**（每週一次）：把 Hevy 的訓練截圖丟給 GPT，請它整理成固定格式，再貼進 App 或用分享捷徑送出（`import_lifts`）。
+  給 GPT 的指令和格式在 `docs/AUTOMATION.md`。
+- **備用**：也可以直接匯入 Hevy 匯出的 CSV；螢幕時間也仍可用 `log_metrics` 的 `screen_hours_week` 手動回報（手動的優先）。
 
 ## API 參考（給 GPT／Codex CLI／捷徑）
 
@@ -160,14 +203,16 @@ curl -L -H 'Content-Type: application/json' \
 
 | action | 必填 | 選填 | 說明 |
 |---|---|---|---|
-| `add_quest` | `slot`、`title` | `normal`、`hard`、`lazy`、`date`、`attr` | `slot`：`morning` 早起／`evening` 晚間／`explore` 北屯副本／`chore` 家務支線。`attr`：`body` 體魄／`radius` 半徑／`link` 連結／`order` 秩序。也可用 `quests: [...]` 一次開多張 |
+| `add_quest` | `slot`、`title` | `normal`、`hard`、`lazy`、`date`、`attr` | `slot`：`morning` 早起／`evening` 晚間／`explore` 北屯副本／`chore` 家務支線。`attr`：`body` 體魄／`radius` 半徑／`link` 連結／`order` 秩序／`craft` 本事。也可用 `quests: [...]` 一次開多張 |
 | `complete_quest` | `id` | `tier`（`normal`／`hard`／`lazy`）、`note` | 只能結算今天的任務 |
-| `log_metrics` | 至少一個數字 | `date`、`steps`、`sleep_hours`、`sleep_minutes`、`workout_minutes`、`screen_hours_week`、`final` | 同一天重複送會覆蓋 |
+| `log_metrics` | 至少一個數字 | `date`、`steps`、`sleep_hours`、`sleep_minutes`、`workout_minutes`、`daylight_minutes`、`screen_hours_week`、`final` | 同一天重複送會覆蓋 |
 | `import_hevy_csv` | `csv`（整份文字） | | |
 | `add_method` | `title`、`how` | `category`、`source` | 同標題會更新 |
 | `add_reward` | `item`、`cost` | | |
 | `redeem_reward` | `id`（或品項名稱） | | |
-| `auto_event` | `type`（`app_open`／`app_close`／`wake`） | `app`（App 名稱，自己取） | 給捷徑自動回報用。打開到關閉的時間會累計成當天的螢幕分鐘數；`wake` 只記當天第一次 |
+| `auto_event` | `type`（`app_open`／`app_close`／`wake`／`work_start`／`work_end`） | `app`（App 名稱，自己取） | 給捷徑自動回報用。打開到關閉的時間會累計成當天的螢幕分鐘數；`wake` 只記當天第一次；`work_start` 到 `work_end` 累計成當天工時 |
+| `import_lifts` | `text`（一行一筆：`日期,動作,公斤,次數`） | | 每週貼上重量紀錄。只取臥推和划船每天最重的一組，重複貼不會多資料 |
+| `set_purpose` | | `purpose`、`skills`（例如 `"英文口說、攝影"`，最多 5 項） | 改初衷、改想累積的能力。教練出任務和寫總結都會讀 |
 | `set_week` | | `main_quest`、`boss_title`、`boss_target`、`boss_baseline` | 每週一設定本週唯一主線與週 Boss |
 | `generate_quests` | | `slots`（例如 `["morning"]`） | 幫今天還沒有任務的時段出任務。有接 AI 用 AI，否則用備用題庫 |
 | `reroll_quest` | `id` | | 換一張。每張只能換一次 |

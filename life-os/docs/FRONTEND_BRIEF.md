@@ -23,7 +23,9 @@
 畫面只透過 `LifeApi`（`web/api.js`）拿資料，不直接用 `fetch` 或 `localStorage`。
 
 ```js
-LifeApi.importSettingsFromUrl();          // 開頁時先呼叫一次（支援 ?api=...&key=... 一次帶入設定）
+const paired = await LifeApi.pairFromUrl();   // 開頁時最先呼叫：網址帶配對碼（#pair=…&api=…）時把這支手機配對起來。
+                                              // 回 null＝沒有配對碼；{ ok:true, replaced }＝配對成功；{ ok:false, error }＝失敗，顯示 error
+LifeApi.importSettingsFromUrl();          // 接著呼叫一次（舊的 ?api=...&key=... 帶入方式，保留給開發用）
 const res = await LifeApi.load();         // 讀全部資料
 const res = await LifeApi.call(action, payload);   // 執行動作
 const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（見 3.5）
@@ -57,7 +59,9 @@ const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（�
   boss: { title: '四大 App 壓到 20 小時以下', target: 20, baseline: 31, current: 24.5,
           logged: true, auto: false, projected: 24.5, hp_pct: 41, defeated: false, over: 4.5 },   // 沒設定週 Boss 時是 null。
           // auto 是 true 代表數字是手機自動累計的「這週到目前用了多少」，projected 是照這個速度整週會用多少；血量已經用 projected 算好
-  attrs: { body: 14, radius: 9, link: 6, order: 17 },   // 體魄／半徑／連結／秩序
+  attrs: { body: 14, radius: 9, link: 6, order: 17, craft: 5 },   // 體魄／半徑／連結／秩序／本事
+  purpose: '工作和生活要平衡；工作以外，幫自己累積可以隨時帶走、用得上的能力；把生活過好。',   // 初衷
+  skills: ['英文口說', '攝影'],   // 想累積的能力（最多 5 項），沒填是空陣列
   week: { start: '2026-11-30', done: 7, workouts: 2, workout_target: 3 },
   health: { steps: 6234, sleep_hours: 6.9, step_goal: 8000, sleep_goal: 7 },   // 沒資料時 steps / sleep_hours 是 null
   bedsheet: { last: '2026-11-14', days: 22, state: 'overdue' },   // 'ok' | 'due'（滿 14 天）| 'overdue'（滿 21 天）
@@ -73,7 +77,7 @@ const res = await LifeApi.collect({ file, note });  // 收一筆現實收藏（�
   }],
   weather_today: { weather: '多雲', temp_max: 23, temp_min: 17 },   // 還沒記錄時是 null
   collection: { total: 5, week: 2, today: 0, rewards_left: 3, xp_each: 5,
-                by_category: { place: 2, people: 1, food: 1, first: 1, other: 0 } },
+                by_category: { place: 2, people: 1, food: 1, first: 1, work: 1, other: 0 } },
   insight: { id: 'N001', date: '2026-11-29', kind: 'weekly', title: '上週：副本去了兩個新地方', text: '…' },   // 最新一篇教練的總結或建議，沒有時是 null
   coach_memory: '・早上有曬太陽的日子比較有精神\n・週三晚上最容易漏'   // 教練的長期觀察筆記（多行文字），沒有時是空字串
 }
@@ -93,6 +97,8 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 | `add_reward` | `{ item, cost }` | `{ reward }` |
 | `redeem_reward` | `{ id }` | `{ reward, coins_left }` |
 | `set_week` | `{ main_quest?, boss_title?, boss_target?, boss_baseline? }` | — |
+| `set_purpose` | `{ purpose?, skills? }`（skills：「英文口說、攝影」這種字串或陣列，最多 5 項） | `{ purpose, skills: [...] }` |
+| `import_lifts` | `{ text }`（使用者貼上的整段文字） | `{ rows, days, days_changed, skipped, other, bench_names, row_names }`；看不懂會回中文錯誤 |
 | `generate_quests` | `{}`（出現在該有的時段）或 `{ slots: ['morning'] }` | `{ quests: [...], slots: [...] }`，已經有任務的時段不會重複出 |
 | `reroll_quest` | `{ id }` | `{ quest, replaced }`：舊的作廢、換一張新的。換過的不能再換 |
 | `ask_ai` | `{ question? }` 問問題，或 `{ kind: 'weekly' }`／`{ kind: 'monthly' }` 要總結 | `{ insight: { id, date, kind, title, text }, memory_updated }`；要等 3 到 15 秒，記得顯示等待狀態 |
@@ -115,7 +121,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - `LifeEngine.TIERS`：`{ lazy:{label:'超懶保底',xp:5,coins:5}, normal:{label:'一般版',xp:10,coins:10}, hard:{label:'進階版',xp:20,coins:20} }`
 - `LifeEngine.LEVELS`：五階稱號與門檻
 - `LifeEngine.SLOTS`、`LifeEngine.ATTRS`：時段與四維屬性的中文名稱
-- `LifeEngine.CATEGORIES`：收藏分類 `place 地點／people 人／food 吃的／first 第一次／other 其他`
+- `LifeEngine.CATEGORIES`：收藏分類 `place 地點／people 人／food 吃的／first 第一次／work 作品／other 其他`
 - `LifeEngine.INSIGHT_KINDS`：`weekly 本週總結／monthly 月總結／advice 教練的建議／memory 長期觀察筆記`
   （`state.insights` 裡 `kind === 'memory'` 的列是教練的筆記歷史，**不要**混在總結列表裡顯示）
 - 日期工具：`LifeEngine.util.addDays / diffDays / mondayOf / dayOfWeek / num / hasValue`
@@ -129,6 +135,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 
 ### 3.1 主面板
 
+0. **初衷**：主面板最上面用一行小字顯示 `view.purpose`（太長就兩行），點了可以改（見 3.6）。這是整個 App 的方向，要一直看得到，但不要搶戲。
 1. **角色卡**：等級方框（LV＋數字，這是全站唯一的視覺主角）、稱號、經驗值進度條（「180 / 250」＋「再 70 升級成 破圈行者」）、
    系統幣餘額（coins 圖示，琥珀金）、連勝天數（flame 圖示；`crit` 為 true 時標示「經驗 2 倍中」，否則顯示「再 N 天開始 2 倍」）。
    `coins_pending > 0` 時加一行小字：「有 N 枚被鎖住，清掉補考就入帳」。
@@ -152,7 +159,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
      說明文字：「這是教練對你的長期觀察，每次寫總結時會自己更新。寫錯的地方你可以直接改。」空的時候：「教練還在認識你，寫過第一次週總結後這裡會有內容。」
    - `insight` 是 null 時顯示「累積幾天紀錄後，教練會在週日晚上幫你寫第一篇總結」。
    角色卡附近用一行小字顯示今天天氣（`weather_today`：「多雲　17–23°C」），沒資料就不顯示。
-5. **屬性與健康**：四維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun，每個軸標示名稱與數值）；
+5. **屬性與健康**：五維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun／本事 zap，每個軸標示名稱與數值）；
    今日步數、昨晚睡眠、本週重訓（N / 3）三條進度條。沒資料時顯示「還沒有今天的資料」而不是 0。
 
 ### 3.2 任務
@@ -190,10 +197,10 @@ var badges = LifeEngine.badges(state, now);
 `docs/charts-preview.html` 是可以直接用瀏覽器打開的完整示範（含白天／夜晚切換），**照它的呼叫方式和排列順序做**。
 
 `t` 的內容：
-- `t.weeks[]`：`{ start, label:'11/9', given, done, rate(0–100 或 null), stars(0–3), lazy, normal, hard, xp, collected, workouts, avg_steps, avg_sleep, screen_hours }`
+- `t.weeks[]`：`{ start, label:'11/9', given, done, rate(0–100 或 null), stars(0–3), lazy, normal, hard, xp, collected, workouts, avg_steps, avg_sleep, screen_hours, work_hours, avg_daylight, bench_kg, row_kg, built }`（沒資料的是 null）
 - `t.days[]`：`{ date, done, given, collected }`
 - `t.by_slot[]`：`{ slot, label, given, done, rate, grade }`；`t.by_weekday[]`：`{ label:'週一', given, done, rate, grade }`
-- `t.totals`：`{ given, done, rate, grade, stars, max_stars, active_days, best_streak, collected, xp, steps, walk_km, rate_change }`
+- `t.totals`：`{ given, done, rate, grade, stars, max_stars, active_days, best_streak, collected, xp, steps, walk_km, built, rate_change }`
 - 達成率＝完成 ÷ 有結果的早起／晚間／北屯副本任務。星星門檻在 `LifeEngine.STAR_RATES`（50／70／90），不要寫死。
 
 由上到下：
@@ -205,23 +212,29 @@ var badges = LifeEngine.badges(state, now);
 | 四個數字 | 星星 `stars/max_stars`、最長連勝、達成率＋評等、現實收藏 | 四塊不同顏色的貼紙 |
 | 關卡地圖 | `LifeCharts.stageMap` | 一週一關、最多三顆星，小屯站在這一週。可以左右滑 |
 | 集章本 | `LifeCharts.stamps` | 一天一個章，最近 8 週 |
+| **章節「平衡」** | 章節標題＋一行小字「工作和生活，哪邊佔得多」 | 三個章節對應初衷的三件事，標題要比卡片標題大 |
 | 本週魔王 | `LifeCharts.boss(el, view.boss)` ＋ `LifeCharts.line`（每週使用時間，帶目標線） | 沒設週 Boss 時整塊改成一句話：「每週一設定一隻魔王，這裡會出現牠的血條。」 |
+| 每週工作幾小時 | `LifeCharts.line`（`work_hours`，`zoom: true`）＋一句話 | 「上週工作 N 小時、四大 App M 小時、完成 K 張任務。」 |
+| **章節「累積」** | 章節標題＋「工作以外，帶得走的能力」 | |
+| 每週做出幾件帶得走的東西 | `view.skills` 排成小標籤 ＋ `LifeCharts.stack`（`built`，單一數列） | `skills` 是空的時候顯示按鈕「填上想累積的能力」（開 3.6 的表單） |
+| **章節「生活」** | 章節標題＋「把日子過好」 | |
 | 三個時段的戰績 | `LifeCharts.gauges` | 早起 `sun`、晚間 `moon`、北屯副本 `compass` |
 | 星期幾最穩 | `LifeCharts.pillars` | 最高的戴皇冠、最低的標「最常漏」 |
 | 每週疊了幾塊積木 | `LifeCharts.stack` | 保底／一般／進階 |
-| 體力 | 兩張 `LifeCharts.line`（睡眠、步數，`zoom: true`）＋一句換算 | 「一共走了大約 N 公里，等於從台中走到台北 X 趟」（`walk_km ÷ 170`） |
-| 徽章牆 | `LifeCharts.badges(el, { items: badges })` | 上方寫「已經拿到 N／12 個」 |
+| 體力 | 三張 `LifeCharts.line`（睡眠 `zoom`、日光 `avg_daylight`、步數 `zoom`）＋一句換算 | 「一共走了大約 N 公里，等於從台中走到台北 X 趟」（`walk_km ÷ 170`） |
+| 力量 | 兩張 `LifeCharts.line`（`bench_kg`、`row_kg`，`zoom`） | 資料來自每週貼上的重量紀錄 |
+| 徽章牆 | `LifeCharts.badges(el, { items: badges })` | 上方寫「已經拿到 N／14 個」（總數用陣列長度，不要寫死） |
 
 規則：
 - 每個元件都已經內建點按顯示數字、資料不足時的說明文字（傳 `empty`）、給螢幕閱讀器的隱藏表格，不用再包一層。
 - 顏色用 CSS 變數換（見 `charts.js` 檔頭），不要改 `charts.js`。
 - **這一頁不放任何手動輸入的表單。** 步數、睡眠、重訓分鐘、螢幕時間、起床時間都是手機自動送進來的（見 `docs/AUTOMATION.md`）。
-  「手動補數據」（`log_metrics`）和「匯入 Hevy CSV」移到設定頁最下面的「備用工具」，平常看不到。
+  每週一次的「貼上這週的重量」放在設定頁（見 3.6）；「手動補數據」（`log_metrics`）和「匯入 Hevy CSV」放設定頁最下面的「備用工具」，平常收合。
 
 **現實圖鑑**：使用者在現實世界收集到的東西。上方再分三個切換：收藏／足跡／心得。
 
 - **收藏**（預設）：`state.collection` 新到舊排成**照片卡片牆**（兩欄）。
-  - 頂部一行統計：「已收集 N 筆，這週 +M」，以及分類篩選（全部／地點／人／吃的／第一次／其他，顯示各自數量，數量 0 的分類不顯示）。
+  - 頂部一行統計：「已收集 N 筆，這週 +M」，以及分類篩選（全部／地點／人／吃的／第一次／作品／其他，顯示各自數量，數量 0 的分類不顯示）。
   - 有照片的卡片：照片為主，下方疊名稱、日期、天氣與溫度（「多雲 22°C」）、地名。
   - 沒照片的卡片：用分類圖示＋名稱＋一句話，版型要跟照片卡片並排時也好看（不要留一塊灰色空白）。
   - 點卡片開詳細：大圖、名稱、一句話、日期時間、天氣、地名、「在地圖上看」（`LifeApi.mapUrl`，沒座標就不顯示）、
@@ -262,10 +275,22 @@ var badges = LifeEngine.badges(state, now);
 
 ### 3.6 設定（右上角）
 
-- 兩個欄位：「API 網址」（Apps Script 的 /exec 網址）與「API 金鑰」（密碼欄位），存檔用 `LifeApi.saveSettings(url, key)` 後重新 `load()`。
+- **初衷與想累積的能力**：一個多行欄位改初衷、一個欄位填能力（「英文口說、攝影」，用頓號或逗號分開，最多 5 項），
+  存檔用 `set_purpose`。說明文字：「教練出任務和寫總結都會看這兩件事。能力填了之後，週二、週四晚上會出練功任務。」
+- **這支手機的連線**：
+  - `LifeApi.isPaired()` 為 true：顯示「這支手機已經配對」。
+  - 還沒配對：顯示說明「到 Apps Script 執行 pairPhone，用這支手機打開 LINE 收到的連結」，
+    以及一個可以貼上配對連結的欄位（貼上後把 `location.hash` 設成連結的 `#` 之後那段，再呼叫 `LifeApi.pairFromUrl()`）。
+    加到主畫面後的 App 跟 Safari 不共用儲存空間，所以這個欄位一定要有。
+  - `pairFromUrl()` 成功：跳出「配對完成，這支手機之後不用再登入」；`replaced` 為 true 時補一句「原本配對的那支手機已經失效」。
+  - **不要**再顯示「API 金鑰」輸入欄位（金鑰只給捷徑用，不放在網頁裡）。
+- **貼上這週的重量**：一個大的多行欄位＋「匯入」按鈕（`import_lifts`，`{ text }`）。
+  成功後顯示：「讀到 N 筆，更新了 M 天」；`other > 0` 時補「另外 K 筆不是臥推或划船，沒有記」；`skipped > 0` 時補「有 J 行看不懂，跳過了」。
+- 白天／夜晚切換。
 - 「中斷連線，回到試玩模式」（`LifeApi.clearSettings()`）。
 - 試玩模式下多一顆「重置試玩資料」（`LifeApi.resetDemo()`）。
 - 簡短說明如何加到 iPhone 主畫面（Safari → 分享 → 加入主畫面）。
+- 最下面收合的「備用工具」：手動補數據、匯入 Hevy CSV。
 
 ### 3.7 共通狀態
 
@@ -329,6 +354,9 @@ var badges = LifeEngine.badges(state, now);
 - [ ] 冒險紀錄：內容與 `docs/charts-preview.html` 一致；4 週／12 週／全部切換正常；點任何一關、一個章、一根柱子、一個徽章都會跳出數字
 - [ ] 冒險紀錄整頁沒有手動輸入的表單；全新帳號（沒有任何紀錄）時每一塊都顯示說明文字而不是空白
 - [ ] 白天與夜晚兩版都看得清楚
+- [ ] 冒險紀錄有「平衡／累積／生活」三個章節；設定頁可以改初衷和想累積的能力，改完主面板與冒險紀錄立刻更新
+- [ ] 用帶 `#pair=…&api=…` 的網址打開會完成配對並清掉網址上的配對碼；配對失敗顯示中文原因；設定頁沒有金鑰輸入欄位
+- [ ] 「貼上這週的重量」：貼範例文字後力量圖更新；貼亂碼顯示中文錯誤
 - [ ] 設定頁「備用工具」：Hevy CSV 選檔後資料更新；選錯檔案顯示中文錯誤
 - [ ] 390×844（iPhone）畫面沒有橫向捲動、文字不被裁切、底部分頁不被 Home 條擋住
 - [ ] 斷網時能打開（service worker），API 失敗顯示中文提示

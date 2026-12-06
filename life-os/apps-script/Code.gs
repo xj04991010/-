@@ -8,7 +8,8 @@
  * 第一次使用：在編輯器上方選 setup 這個函式 → 按「執行」，照畫面授權即可。
  *
  * 指令碼屬性（專案設定 → 指令碼屬性）：
- *   API_KEY                    setup 會自動產生，呼叫 API 時要帶
+ *   API_KEY                    setup 會自動產生。給 iPhone 捷徑、GPT 這些自動化用，不要給別人
+ *   DEVICE_HASH                配對手機後自動寫入（只存指紋，不存通行碼本身）。一次只認一支手機
  *   LINE_CHANNEL_ACCESS_TOKEN  （選填）LINE Messaging API 的 Channel access token
  *   LINE_USER_ID               （選填）你自己的 LINE userId（U 開頭那串）
  *   WEB_APP_URL                （選填）手機 Web App 的網址，LINE 卡片的按鈕會打開它
@@ -52,7 +53,11 @@ function respond_(obj) {
 function handle_(action, p, method) {
   var key = props_().getProperty('API_KEY');
   if (!key) return { ok: false, error: '還沒初始化：請先在 Apps Script 編輯器執行一次 setup' };
-  if (String(p.key || '') !== key) return { ok: false, error: '金鑰不對，請檢查 API_KEY' };
+  if (action === 'pair') return pair_(p, method);
+  var okKey = String(p.key || '') === key;
+  if (!okKey && !deviceOk_(p.device)) {
+    return { ok: false, error: p.device ? '這支手機沒有被綁定，或已經換綁到別支。請重新配對' : '金鑰不對，請檢查 API_KEY' };
+  }
   if (!action) return { ok: false, error: '請帶 action，例如 action=state' };
   if (method === 'GET' && action !== 'state' && action !== 'context') return { ok: false, error: '修改資料請用 POST' };
 
@@ -136,6 +141,72 @@ function toList_(v) {
   if (!v) return [];
   if (Object.prototype.toString.call(v) === '[object Array]') return v;
   return String(v).split(/[,，\s]+/).filter(function (x) { return x; });
+}
+
+// ───────────────────────── 只認一支手機 ─────────────────────────
+//
+// 網頁本身誰都打得開，但沒有通行碼就讀不到任何資料。通行碼的取得方式只有一種：
+// 你（登入 Google 帳號的人）在編輯器執行 pairPhone，產生一條 10 分鐘內有效、只能用一次的連結，
+// 連結會傳到你的 LINE。用哪支手機打開，那支手機就被記住；再配對一次，舊的那支就失效。
+
+var PAIR_MINUTES = 10;
+var PAIR_MAX_FAILS = 5;
+
+function sha_(value) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+
+function deviceOk_(token) {
+  var saved = props_().getProperty('DEVICE_HASH');
+  return !!(token && saved && sha_(token) === saved);
+}
+
+/** 在編輯器執行：產生配對連結並傳到你的 LINE（沒接 LINE 就到「執行記錄」看）。 */
+function pairPhone() {
+  var code = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 24);
+  CacheService.getScriptCache().put('pair_' + sha_(code), '1', PAIR_MINUTES * 60);
+  var web = props_().getProperty('WEB_APP_URL');
+  var api = ScriptApp.getService().getUrl();
+  var message;
+  if (web && api) {
+    var link = web.replace(/[#?].*$/, '') + '#pair=' + code + '&api=' + encodeURIComponent(api);
+    message = '用你要綁定的那支手機打開這條連結（' + PAIR_MINUTES + ' 分鐘內有效，只能用一次）。打開之後，之前綁定的手機會失效。\n' + link;
+  } else {
+    message = '還沒填 WEB_APP_URL 或還沒部署成網頁應用程式。配對碼（' + PAIR_MINUTES + ' 分鐘內有效）：' + code;
+  }
+  lineSend_([{ type: 'text', text: message }]);
+  Logger.log(message);
+  return message;
+}
+
+/** 在編輯器執行：讓目前綁定的手機失效（手機掉了的時候用）。 */
+function unpairPhone() {
+  var p = props_();
+  p.deleteProperty('DEVICE_HASH');
+  p.deleteProperty('DEVICE_NAME');
+  p.deleteProperty('DEVICE_SINCE');
+  Logger.log('已解除綁定。要再用手機登入，請重新執行 pairPhone。');
+}
+
+function pair_(p, method) {
+  if (method !== 'POST') return { ok: false, error: '配對請用 POST' };
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get('pair_fails') || 0);
+  if (fails >= PAIR_MAX_FAILS) return { ok: false, error: '試太多次了。請等 10 分鐘，再重新產生一條配對連結' };
+  var slot = 'pair_' + sha_(String(p.code || ''));
+  if (!p.code || !cache.get(slot)) {
+    cache.put('pair_fails', String(fails + 1), PAIR_MINUTES * 60);
+    return { ok: false, error: '這條配對連結已經用過或過期了，請重新產生一條' };
+  }
+  cache.remove(slot);
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  var props = props_();
+  var replaced = !!props.getProperty('DEVICE_HASH');
+  props.setProperty('DEVICE_HASH', sha_(token));
+  props.setProperty('DEVICE_NAME', String(p.name || '').slice(0, 60));
+  props.setProperty('DEVICE_SINCE', ctx_().today);
+  return { ok: true, result: { device_token: token, replaced: replaced } };
 }
 
 // ───────────────────────── 初始化與定時檢查 ─────────────────────────
