@@ -1,0 +1,234 @@
+# LIFE OS 前端製作說明（交給 Codex CLI）
+
+請依這份說明，在 `life-os/web/` 做出 LIFE OS 的手機 Web App 畫面。
+先讀 `AGENTS.md`（工作守則），再讀 `web/api.js`、`web/engine.js` 裡的 `view()`，然後動工。
+
+## 1. 要交付的檔案
+
+全部放在 `web/`，純靜態、不用框架、不用打包、不連外部 CDN。
+
+| 檔案 | 內容 |
+|---|---|
+| `index.html` | 單頁結構，依序載入 `icons.js`、`engine.js`、`api.js`、`app.js` |
+| `styles.css` | 全部樣式 |
+| `app.js` | 畫面邏輯（渲染、互動、動畫、圖表） |
+| `manifest.webmanifest` | PWA 設定：`display: standalone`、背景與主題色 `#0B0F17`、名稱「LIFE OS」 |
+| `sw.js` | Service worker：快取同網域的頁面檔案，可離線打開；**不要**攔截或快取跨網域請求（API） |
+| `icons/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`（180）、`icon.svg` | 桌面圖示：深炭黑底、發光電光藍的極簡「LV」方框 |
+
+已經存在、**不要改**：`engine.js`、`api.js`、`icons.js`。
+
+## 2. 資料怎麼拿
+
+畫面只透過 `LifeApi`（`web/api.js`）拿資料，不直接用 `fetch` 或 `localStorage`。
+
+```js
+LifeApi.importSettingsFromUrl();          // 開頁時先呼叫一次（支援 ?api=...&key=... 一次帶入設定）
+const res = await LifeApi.load();         // 讀全部資料
+const res = await LifeApi.call(action, payload);   // 執行動作
+// res 一律是 { ok:true, result, view, state } 或 { ok:false, error:'中文原因' }，不會 reject
+```
+
+- `res.view`：畫面要用的整理結果（等級、進度、今日任務…），**直接拿來畫，不要自己重算規則**。
+- `res.state`：5 張表的原始內容 `{ status, quests, metrics, library, shop }`，圖表、圖鑑、方法庫、商店用這個。
+- 每次動作成功後，用回傳的 `view`／`state` 整個重畫，不用再多打一次 `load()`。
+- `LifeApi.isDemo()` 為 true 時是試玩模式（沒填 API 設定，資料在手機本機，內建一份範例資料）。
+  畫面頂端要有一條不擋操作的小提示：「試玩模式：資料只存在這支手機」＋「連上我的資料」按鈕（開設定）。
+
+### `view` 欄位
+
+```js
+{
+  today: '2026-12-06', time: '20:15',
+  level: { lv: 2, title: '台中拓荒者', xp: 180, floor: 100, next_xp: 250, next_title: '破圈行者', to_next: 70, pct: 53 },
+        // 滿級時 next_xp 為 null、pct 為 100
+  coins: 135,
+  coins_pending: 0,        // 被補考鎖住、還沒入帳的系統幣
+  streak: 4,               // 連勝天數
+  crit: true,              // 連勝 ≥ 3 天，經驗值 2 倍中
+  crit_at: 3,
+  warmup: false,           // 連漏 3 天 → 暖身模式
+  miss_streak: 0,
+  makeup_open: false,      // 今天有補考還沒清
+  main_quest: '這週去 2 個沒去過的北屯地點',   // 可能是空字串
+  boss: { title: '四大 App 壓到 20 小時以下', target: 20, baseline: 31, current: 24.5,
+          logged: true, hp_pct: 41, defeated: false, over: 4.5 },   // 沒設定週 Boss 時是 null
+  attrs: { body: 14, radius: 9, link: 6, order: 17 },   // 體魄／半徑／連結／秩序
+  week: { start: '2026-11-30', done: 7, workouts: 2, workout_target: 3 },
+  health: { steps: 6234, sleep_hours: 6.9, step_goal: 8000, sleep_goal: 7 },   // 沒資料時 steps / sleep_hours 是 null
+  bedsheet: { last: '2026-11-14', days: 22, state: 'overdue' },   // 'ok' | 'due'（滿 14 天）| 'overdue'（滿 21 天）
+  today_quests: [{
+    id: '#012', slot: 'morning', slot_label: '早起', title: '早起喝水曬太陽',
+    normal: '喝一杯水，到陽台曬 10 分鐘', hard: '喝水後出門走 15 分鐘再回來', lazy: '喝一杯水，在窗邊站 3 分鐘',
+    status: 'open',            // 'open' | 'done'
+    chosen_tier: '', user_note: '', xp_awarded: 0,
+    opens: '05:00', locked: false,   // locked=true 代表時段還沒到（例如晚間任務 18:30 才開）
+    bedsheet: false
+  }]
+}
+```
+
+slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚間）、`explore`（北屯副本）、`chore`（家務支線）。
+
+### 動作一覽
+
+| action | payload | `result` 重點 |
+|---|---|---|
+| `complete_quest` | `{ id, tier: 'normal'｜'hard'｜'lazy', note }`（note 可空） | `{ xp, coins, coins_locked, coins_released, crit, streak, attr, attr_gain, level_up: {from,to,title}｜null }` |
+| `add_quest` | `{ slot, title, normal, hard, lazy, date?, attr? }` | `{ quest, duplicate }` |
+| `log_metrics` | `{ date?, steps?, sleep_hours?, workout_minutes?, screen_hours_week? }` | `{ row, boss_defeated, xp?, coins?, level_up }` |
+| `import_hevy_csv` | `{ points, lifts, workouts }`（見下） | `{ workouts, days, days_changed, lifts: {bench, row} }` |
+| `add_method` | `{ category, title, how, source? }` | `{ method, updated }` |
+| `add_reward` | `{ item, cost }` | `{ reward }` |
+| `redeem_reward` | `{ id }` | `{ reward, coins_left }` |
+| `set_week` | `{ main_quest?, boss_title?, boss_target?, boss_baseline? }` | — |
+
+**Hevy CSV 匯入**：使用者選檔後，在瀏覽器先用 `LifeEngine.parseHevyCsv(csv文字)` 解析
+（格式不對會丟出帶中文訊息的 Error，直接顯示 `e.message`），再把回傳的 `{ points, lifts, workouts }` 送給 `import_hevy_csv`。
+這樣不用把整份 CSV 傳上網。完成後顯示：「匯入 N 次訓練，更新 M 天。臥推追蹤：xxx／划船追蹤：yyy」。
+
+### 固定設定（從引擎拿，不要寫死）
+
+- `LifeEngine.TIERS`：`{ lazy:{label:'超懶保底',xp:5,coins:5}, normal:{label:'一般版',xp:10,coins:10}, hard:{label:'進階版',xp:20,coins:20} }`
+- `LifeEngine.LEVELS`：五階稱號與門檻
+- `LifeEngine.SLOTS`、`LifeEngine.ATTRS`：時段與四維屬性的中文名稱
+- 日期工具：`LifeEngine.util.addDays / diffDays / mondayOf / dayOfWeek / num / hasValue`
+
+## 3. 畫面結構：底部 4 個分頁
+
+底部固定分頁列（拇指好按，至少 56px 高，考慮 iPhone 底部安全區 `env(safe-area-inset-bottom)`）：
+**主面板**（layout-dashboard）、**任務**（list-checks，有未完成任務時顯示數字）、**數據**（chart-line）、**商店**（store）。
+右上角一個設定鈕（settings）。
+
+### 3.1 主面板
+
+1. **角色卡**：等級方框（LV＋數字，這是全站唯一的視覺主角）、稱號、經驗值進度條（「180 / 250」＋「再 70 升級成 破圈行者」）、
+   系統幣餘額（coins 圖示，琥珀金）、連勝天數（flame 圖示；`crit` 為 true 時標示「經驗 2 倍中」，否則顯示「再 N 天開始 2 倍」）。
+   `coins_pending > 0` 時加一行小字：「有 N 枚被鎖住，清掉補考就入帳」。
+2. **提醒區**（有才顯示，紅色系）：
+   - `makeup_open`：「昨天整天沒進度，先清 3 分鐘補考」→ 點了跳到任務分頁
+   - `bedsheet.state === 'overdue'`：「床單已經 N 天沒洗」；`'due'` 用較溫和的提示
+   - `warmup`：「連續漏了幾天，今天任務都降成暖身版」（用電光藍，不是紅色，這是鼓勵不是懲罰）
+3. **本週焦點**：唯一主線（`main_quest`，空的時候顯示「這週還沒設主線」＋設定鈕）＋「本週已完成 N 個任務」。
+   **週 Boss**（target 圖示）：紅色血條（`hp_pct`），文字「目前 24.5 小時，還要再壓 4.5 小時」；
+   `logged` 為 false 顯示「這週還沒回報螢幕時間，週日截圖給 AI 就會扣血」；`defeated` 顯示打倒狀態。
+   主線與 Boss 可在這裡開一個小表單修改（`set_week`）。
+4. **屬性與健康**：四維雷達圖（體魄 dumbbell／半徑 compass／連結 messages-square／秩序 sun，每個軸標示名稱與數值）；
+   今日步數、昨晚睡眠、本週重訓（N / 3）三條進度條。沒資料時顯示「還沒有今天的資料」而不是 0。
+
+### 3.2 任務
+
+- 列出 `today_quests`。依序：補考 → 早起 → 晚間 → 北屯副本 → 家務支線。
+- 每張卡：流水號（`#012`，等寬數字）、時段、標題、三個**大按鈕**直接排在卡片上：
+  一般版 `+10`、進階版 `+20`、超懶保底 `+5`，每個按鈕上要看得到那個版本的具體做法。
+- `crit` 為 true 時，按鈕上的經驗值顯示 2 倍後的數字並標示暴擊。
+- `locked` 的卡片變淡、不能按，顯示「18:30 開放」。
+- 補考卡（`slot === 'makeup'`）只有一個按鈕。
+- `warmup` 為 true 時：卡片預設只顯示一個大的「暖身版（3 分鐘）」按鈕（送出 tier `lazy`），下面一個小連結「我想做完整版」可展開三個按鈕。
+- 點版本按鈕 → 從底部滑出面板：顯示選的版本與做法、一個**選填**的心得輸入框（提示文字：「想寫就寫一句，空白也可以」）、
+  大的「完成任務」按鈕。心得空白要能直接送出。
+- 送出成功 → **結算動畫**：`+20 經驗`（電光藍）、`+10 系統幣`（琥珀金）從按鈕位置浮起淡出；
+  暴擊時多一個「連勝暴擊 ×2」；`coins_locked` 時改顯示「系統幣先鎖住，清掉補考就入帳」；
+  `coins_released > 0` 顯示「補考完成，發還 N 枚系統幣」；`level_up` 不為 null 時全螢幕升級畫面（新等級＋新稱號，點一下關閉）。
+- 已完成的卡片收到下方「今天已完成」，顯示選的版本、拿到的經驗、心得。
+- 沒任務時：「今天還沒有任務。等 AI 排程送來，或自己加一張。」
+- 頁尾一個「自己加一張任務」按鈕（表單：時段、標題、三個版本的做法，`add_quest`）。
+
+### 3.3 數據（上方三個子分頁：圖表／現實圖鑑／方法庫）
+
+**圖表**（資料來自 `state.metrics`，每列：`date, steps, sleep_hours, workout_minutes, screen_hours_week, bench_kg, row_kg`，空值是空字串）
+
+| 圖 | 資料 | 備註 |
+|---|---|---|
+| 四大 App 每週使用時間 | `screen_hours_week` 有值的列 | 畫一條細的目標線（`view.boss.target`），線尾標「目標 20」 |
+| 臥推重量 | `bench_kg` 有值的列 | 附「匯入 Hevy CSV」按鈕（upload 圖示，`<input type="file" accept=".csv">`） |
+| 划船重量 | `row_kg` 有值的列 | 與臥推分開兩張小圖，不要畫在同一張 |
+| 每週平均睡眠 | 依週（週一起算）平均 `sleep_hours`，最近 8 週 | |
+| 每週平均步數 | 依週平均 `steps`，最近 8 週 | |
+
+圖表規則（重要）：
+- 手寫 SVG 折線圖，不用圖表庫。**每張圖只畫一個數列、只有一個 Y 軸**，線色統一電光藍 `#38BDF8`。
+- 線寬 2px、圓角接點；最後一個點畫實心圓（半徑 ≥ 4，外圈 2px 卡片底色的環）並在旁邊標數值；不要每個點都標數字。
+- 格線用細的（1px）、比卡片底色亮一階的實線，不要虛線；軸文字用次要文字色，不要用線的顏色。
+- Y 軸刻度取整數（例如 0 / 10 / 20 / 30 小時；步數用 2,000 一格）。
+- **手指按住／滑動時**顯示一條垂直準星線吸附到最近的資料點，並跳出小提示框（日期＋數值，數值粗體在前）。
+- 資料少於 2 筆：不畫圖，顯示一句話告訴他資料怎麼來（例如「接上 iPhone 捷徑後，這裡會出現每週睡眠」）。
+- 圖表下方另有「手動補數據」按鈕，開表單填步數／睡眠／重訓分鐘／本週螢幕時數（`log_metrics`）。
+
+**現實圖鑑**：時間軸（新到舊）列出 `state.quests` 中 `status === 'done'` 的紀錄。
+- 有寫心得的顯示日期、`#流水號`、標題、心得。只打勾沒寫字的用較小的一行帶過。
+- `slot === 'explore'` 的加上 map-pin 圖示，並可用「只看去過的地方」切換篩選。
+- 空的時候：「完成任務時寫的一句話，會留在這裡。」
+
+**方法庫**：`state.library`（`category, title, how, source`）依分類分組，卡片顯示標題＋一句話做法＋來源。
+頁尾「新增一個方法」表單（`add_method`）。
+
+### 3.4 商店
+
+- 頂部大大顯示系統幣餘額。
+- `state.shop`（`id, item, cost, redeemed_count, last_redeemed`）每個獎勵一張卡：名稱、要幾枚、已兌換幾次。
+  幣夠 → 「兌換」按鈕；不夠 → 按鈕停用並顯示「還差 N 枚」。
+- 點兌換先跳確認（「用 100 枚系統幣兌換『吃一頓好料』？」），成功後扣幣動畫＋提示「兌換成功，去好好享受」。
+- 頁尾「新增獎勵」表單（`add_reward`）。
+
+### 3.5 設定（右上角）
+
+- 兩個欄位：「API 網址」（Apps Script 的 /exec 網址）與「API 金鑰」（密碼欄位），存檔用 `LifeApi.saveSettings(url, key)` 後重新 `load()`。
+- 「中斷連線，回到試玩模式」（`LifeApi.clearSettings()`）。
+- 試玩模式下多一顆「重置試玩資料」（`LifeApi.resetDemo()`）。
+- 簡短說明如何加到 iPhone 主畫面（Safari → 分享 → 加入主畫面）。
+
+### 3.6 共通狀態
+
+- 首次載入：骨架畫面或簡單的載入指示，不要白屏。
+- `res.ok === false`：畫面上方跳出提示條顯示 `res.error`，幾秒後自動消失；不要用 `alert()`。
+- 按鈕送出期間停用，避免連點重複送出。
+- 回到前景（`visibilitychange`）時重新 `load()` 一次。
+
+## 4. 視覺規格
+
+**定位**：暗黑科技系統視窗——《我獨自升級》那種俐落的系統面板感，**克制、不中二**。
+發光效果只用在少數重點（等級方框、進度條前端、結算動畫），其餘保持安靜。
+
+| 用途 | 顏色 |
+|---|---|
+| 背景 | 深炭黑 `#0B0F17` |
+| 卡片 | 深藍灰 `#141B29`，半透明，帶 1px 細微邊框光（例如 `rgba(56,189,248,0.14)`） |
+| 主強調 | 電光藍 `#38BDF8`：等級、經驗值進度條、系統提示、圖表線 |
+| 獎勵 | 琥珀金 `#F59E0B`：系統幣、連勝暴擊 |
+| 警示 | 俐落紅 `#EF4444`：週 Boss 血條、補考、床單滿 3 週 |
+| 文字 | 主要 `#E6EDF7`、次要 `#8A97B0` |
+
+顏色只做它被指定的工作：金色只給獎勵、紅色只給警示，不要拿來當裝飾。
+
+- **字體**：無襯線中文字體（`"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif`）。
+  所有數字用 `font-variant-numeric: tabular-nums`，讓經驗值、重量、倒數對齊。
+- **圖示**：一律用 `icon('名稱')`（`web/icons.js`，Lucide 1.5px 線條），單色，重點處可加微光。
+  可用名稱：`dumbbell compass messages-square sun flame coins target book-open map-pin layout-dashboard list-checks
+  chart-line store settings upload plus check x lock zap bed footprints moon triangle-alert gift clock pencil-line
+  circle-check refresh-cw scroll-text`。不要用 emoji 當圖示。
+- **版面**：手機優先（設計基準 390px 寬），桌機上內容置中、最大寬度約 480px。
+  按鈕至少 48px 高。頂部與底部要避開瀏海與 Home 條（`viewport-fit=cover` ＋ `env(safe-area-inset-*)`）。
+- **動效**：只在「回應使用者動作」時使用（結算浮動數字、進度條增長、面板滑出、升級畫面）。
+  不要每張卡都做進場動畫。尊重 `prefers-reduced-motion`。
+- **用語**：全部繁體中文大白話，句子短。按鈕寫清楚會發生什麼事（「完成任務」「兌換」「存起來」），
+  不要「提交」「確認操作」這類字眼。錯誤訊息要說明發生什麼事、怎麼解決。
+- 避免常見的樣板感：不要全大寫英文小標、不要每個區塊上面都加一個小標籤、不要漸層當裝飾、
+  不要所有東西都長成同一種圓角卡片——角色卡、任務卡、圖表要有主從之分。
+
+## 5. 驗收清單
+
+做完請自己逐項檢查（建議用 Playwright 或瀏覽器開 `npm run serve` 實際點過）：
+
+- [ ] `npm test` 全過；沒有改到 `engine.js`、`api.js`、`icons.js`、`apps-script/`
+- [ ] 沒填設定時自動進試玩模式，四個分頁都有內容
+- [ ] 任務：三種版本都能完成；心得空白可送出；結算動畫出現；完成後數值即時更新
+- [ ] 晚間任務在 18:30 前顯示鎖住；補考卡只有一個按鈕
+- [ ] 把試玩資料的經驗值推過 250 會出現升級畫面
+- [ ] 商店：幣不夠時不能兌換並顯示差額；兌換成功後餘額減少、次數加一
+- [ ] Hevy CSV：選檔後圖表更新；選錯檔案顯示中文錯誤
+- [ ] 圖表按住可看數值；資料不足時顯示說明文字
+- [ ] 390×844（iPhone）畫面沒有橫向捲動、文字不被裁切、底部分頁不被 Home 條擋住
+- [ ] 斷網時能打開（service worker），API 失敗顯示中文提示
+- [ ] 瀏覽器 console 沒有錯誤
+- [ ] 全站沒有簡體字、沒有 emoji 圖示、沒有生硬名詞

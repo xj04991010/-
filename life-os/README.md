@@ -1,0 +1,133 @@
+# LIFE OS — 個人現實升級系統
+
+把空白時段從演算法拉回現實：早起喝水曬太陽、一三五重訓、北屯探索、不喝酒的線下接觸、定期家務，
+全部做成任務，完成就拿經驗值和系統幣。只做「總控面板＋任務系統」，重訓現場紀錄繼續用 Hevy。
+
+## 目前進度
+
+| 部分 | 狀態 |
+|---|---|
+| 遊戲規則引擎（等級、連勝暴擊、補考、暖身、床單、週 Boss、Hevy CSV） | 完成，17 項測試 |
+| Apps Script JSON API ＋ Google Sheets 讀寫 ＋ LINE 推播 | 完成，5 項模擬測試（還沒在真的 Google 帳號上部署過） |
+| 前端資料層（試玩模式／正式模式） | 完成 |
+| **前端 4 分頁畫面（PWA）** | **待製作** → 在本機用 Codex CLI 做，見下一節 |
+
+## 在本機用 Codex CLI 做前端
+
+```bash
+git fetch origin claude/life-os-system-ut26yk
+git checkout claude/life-os-system-ut26yk
+cd life-os
+npm test            # 先確認 22 項測試都過（需要 Node.js 20 以上）
+codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS.md
+```
+
+進 Codex 後貼這句：
+
+> 請照 docs/FRONTEND_BRIEF.md 製作前端畫面。做完後跑 npm test，並用 npm run serve 打開畫面逐項核對驗收清單。
+
+做好後 `npm run serve`，用瀏覽器開 <http://localhost:8787> 就能看到（沒填 API 設定會自動進試玩模式，有一份範例資料可以玩）。
+
+## 資料夾
+
+```
+life-os/
+├─ AGENTS.md               給 AI 開發助手的工作守則
+├─ docs/FRONTEND_BRIEF.md  前端畫面規格（交給 Codex）
+├─ apps-script/
+│  ├─ Code.gs              API、試算表讀寫、LINE 推播、定時檢查
+│  ├─ Engine.gs            遊戲規則（和 web/engine.js 同一份）
+│  └─ appsscript.json
+├─ web/
+│  ├─ engine.js            遊戲規則
+│  ├─ api.js               前端資料層
+│  └─ icons.js             Lucide 圖示
+└─ tests/                  npm test
+```
+
+## 後端上線（Phase 1）
+
+1. **建試算表**：開一份新的 Google Sheets（名稱隨意，例如 LIFE OS）。
+2. **貼程式**：擴充功能 → Apps Script。把 `apps-script/Code.gs` 的內容貼進 `Code.gs`；
+   新增一個檔案 `Engine`，貼上 `apps-script/Engine.gs` 的內容。專案設定裡把時區設為「台北」。
+3. **初始化**：上方函式選 `setup` → 執行 → 照畫面授權。
+   它會建好 `status`、`quests`、`metrics`、`library`、`shop` 五張表、產生 API 金鑰、開啟每 15 分鐘的定時檢查。
+   金鑰在「執行記錄」裡，或回到試算表重新整理後從選單「LIFE OS → 顯示 API 金鑰」看。
+4. **部署**：部署 → 新增部署作業 → 類型選「網頁應用程式」→ 執行身分「我」、存取權「所有人」→ 部署。
+   複製結尾是 `/exec` 的網址，這就是 API 網址。之後改程式要「管理部署作業 → 編輯 → 新版本」才會生效。
+5. **測試**：瀏覽器開 `你的網址?action=state&key=你的金鑰`，看到 `{"ok":true,...}` 就成功了。
+
+> 金鑰等於這份資料的密碼，不要貼到公開的地方。要換金鑰：專案設定 → 指令碼屬性 → 刪掉 `API_KEY` → 再跑一次 `setup`。
+
+### LINE 推播（選用）
+
+1. 到 LINE Developers 建一個 Messaging API channel（個人官方帳號，免費額度每月 200 則），用手機加它好友。
+2. 在 channel 設定頁拿兩個值：**Channel access token**（Messaging API 分頁最下方）與 **Your user ID**（Basic settings 分頁最下方，U 開頭）。
+3. Apps Script → 專案設定 → 指令碼屬性，新增：
+   - `LINE_CHANNEL_ACCESS_TOKEN`
+   - `LINE_USER_ID`
+   - `WEB_APP_URL`：手機 Web App 的網址，卡片按鈕會打開它
+4. 試算表選單「LIFE OS → 測試 LINE 推播」。
+
+之後只要有「今天的新任務」出現（API 新增、Gemini 直接寫表、系統自動開的補考與洗床單），就會推一張卡片。早上 7 點前不推。
+
+### 前端部署
+
+前端做好後，`web/` 整個資料夾就是一個靜態網站。Cloudflare Pages 或 Vercel 連這個 repo，
+根目錄設 `life-os/web`、不需要建置指令。iPhone 用 Safari 打開 → 分享 → 加入主畫面，
+然後在 App 裡的設定填入 API 網址與金鑰（或直接開 `https://你的網址/?api=<API 網址>&key=<金鑰>` 一次帶入）。
+
+## 數據接通（Phase 2）
+
+- **Apple 健康 → API**：iPhone「捷徑」→ 自動化 → 每天固定時間（例如 22:30）→ 取出今天的步數、昨晚睡眠時數、
+  今天的體能訓練分鐘數（Hevy 免費版會同步到 Apple 健康）→ 用「取得 URL 內容」POST JSON 到 API 網址：
+  ```json
+  { "action": "log_metrics", "key": "你的金鑰", "steps": 8123, "sleep_hours": 7.2, "workout_minutes": 55 }
+  ```
+  睡眠如果只拿得到分鐘，改傳 `sleep_minutes`。日期不帶就是今天。
+- **Hevy 重量曲線**：Hevy → 設定 → 匯出資料 → 在 Web App 的數據分頁按「匯入 Hevy CSV」。
+  系統會各挑你最常練的一個臥推與划船動作，記錄每天最重的一組；重複匯入不會產生重複資料。
+- **螢幕時間**：每週日把螢幕使用時間截圖給 AI，請它算出四大 App 總時數後呼叫
+  `log_metrics`（`screen_hours_week`）。週日那筆低於目標就打倒週 Boss（＋50 經驗、＋50 系統幣）。
+
+## API 參考（給 GPT／Codex CLI／捷徑）
+
+- 讀取：`GET <API 網址>?action=state&key=<金鑰>`（加 `&compact=1` 只回整理過的 `view`，不回整份資料）
+- 寫入：`POST <API 網址>`，內容是 JSON，一定要帶 `action` 與 `key`
+- 回應：`{ "ok": true, "result": …, "view": …, "state": … }` 或 `{ "ok": false, "error": "中文原因" }`
+
+```bash
+# 注意要加 -L，而且不要寫 -X POST（Apps Script 會轉址）
+curl -L -H 'Content-Type: application/json' \
+  -d '{"action":"add_quest","key":"<金鑰>","slot":"morning","title":"早起喝水曬太陽","normal":"喝一杯水，到陽台曬 10 分鐘","hard":"喝水後出門走 15 分鐘","lazy":"喝一杯水，在窗邊站 3 分鐘"}' \
+  '<API 網址>'
+```
+
+| action | 必填 | 選填 | 說明 |
+|---|---|---|---|
+| `add_quest` | `slot`、`title` | `normal`、`hard`、`lazy`、`date`、`attr` | `slot`：`morning` 早起／`evening` 晚間／`explore` 北屯副本／`chore` 家務支線。`attr`：`body` 體魄／`radius` 半徑／`link` 連結／`order` 秩序。也可用 `quests: [...]` 一次開多張 |
+| `complete_quest` | `id` | `tier`（`normal`／`hard`／`lazy`）、`note` | 只能結算今天的任務 |
+| `log_metrics` | 至少一個數字 | `date`、`steps`、`sleep_hours`、`sleep_minutes`、`workout_minutes`、`screen_hours_week`、`final` | 同一天重複送會覆蓋 |
+| `import_hevy_csv` | `csv`（整份文字） | | |
+| `add_method` | `title`、`how` | `category`、`source` | 同標題會更新 |
+| `add_reward` | `item`、`cost` | | |
+| `redeem_reward` | `id`（或品項名稱） | | |
+| `set_week` | | `main_quest`、`boss_title`、`boss_target`、`boss_baseline` | 每週一設定本週唯一主線與週 Boss |
+
+### Gemini 排程直接寫表的規則
+
+在 `quests` 表最下面加一列，只填 `date`、`slot`、`title`、`normal`、`hard`、`lazy`，**`id` 和 `status` 留空**。
+系統 15 分鐘內會自動補上流水號、設成 `open` 並推 LINE。`slot` 可以寫中文（早起／晚間／副本／家務）。
+不要改 `status` 表的數字，也不要動別人已經有 `id` 的列。
+
+## 規則速查
+
+- 稱號：Lv.1 脫網新手（0）→ Lv.2 台中拓荒者（100）→ Lv.3 破圈行者（250）→ Lv.4 現實掌控者（450）→ Lv.5 伏黑體質覺醒（700）
+- 獎勵：超懶保底 ＋5／一般版 ＋10／進階版 ＋20（經驗與系統幣相同）；屬性各加 1／2／3
+- 連勝：每天至少完成一張就算。連勝滿 3 天起經驗值 2 倍（系統幣不加倍）
+- 過期：當天沒勾的任務隔天作廢，不堆疊
+- 補考：有排任務卻整天 0 進度 → 隔天多一張 3 分鐘補考；當天賺的系統幣先鎖住，清掉補考才入帳，沒清就作廢
+- 暖身：連漏 3 天 → 任務降成暖身版，完成任何一張就恢復
+- 床單：滿 14 天自動開洗床單支線，滿 21 天亮紅燈；完成標題含「床單」的任務就重新計算
+- 週 Boss：每週一血量回滿；回報螢幕時間會扣血，週日那筆達標才算打倒
+- 屬性歸類：早起→秩序、晚間一三五→體魄（其餘晚間→連結）、北屯副本→半徑、家務→秩序；可用 `attr` 指定
