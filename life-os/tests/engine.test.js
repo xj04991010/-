@@ -103,6 +103,40 @@ test('沒清補考，被鎖的系統幣隔天作廢；同一天換日只算一�
   assert.strictEqual(s.quests.filter((x) => x.slot === 'makeup').length, 1);
 });
 
+test('補考救連勝：只漏一天，隔天清掉補考連勝就接回去；沒清就歸零', () => {
+  const build = () => {
+    const s = fresh();
+    for (let i = 0; i < 4; i++) {
+      const c = ctx(E.util.addDays(D, i));
+      E.run(s, c, 'complete_quest', { id: add(s, c).id, tier: 'normal' });
+    }
+    add(s, ctx(E.util.addDays(D, 4))); // 第 5 天有任務但沒做
+    const d6 = ctx(E.util.addDays(D, 5));
+    E.rollover(s, d6);
+    return { s, d6 };
+  };
+
+  let { s, d6 } = build();
+  let v = E.view(s, d6);
+  assert.deepStrictEqual([v.streak, v.streak_hold, v.crit, v.makeup_open], [0, 4, false, true]);
+  // 先做別的任務：連勝先從 1 算，還沒暴擊
+  const other = E.run(s, d6, 'complete_quest', { id: add(s, d6).id, tier: 'normal' });
+  assert.deepStrictEqual([other.streak, other.crit, other.xp], [1, false, 10]);
+  // 清掉補考：接回 4 天，加上今天變 5 天
+  const makeup = s.quests.find((x) => x.slot === 'makeup');
+  const r = E.run(s, d6, 'complete_quest', { id: makeup.id });
+  assert.deepStrictEqual([r.streak, r.streak_restored, r.crit, r.xp], [5, true, true, 10]);
+  assert.strictEqual(E.view(s, d6).streak_hold, 0);
+
+  ({ s, d6 } = build());
+  const d7 = ctx(E.util.addDays(D, 6));
+  E.rollover(s, d7); // 第 6 天整天沒清補考
+  v = E.view(s, d7);
+  assert.deepStrictEqual([v.streak, v.streak_hold], [0, 0]);
+  const again = E.run(s, d7, 'complete_quest', { id: add(s, d7).id, tier: 'normal' });
+  assert.strictEqual(again.streak, 1);
+});
+
 test('連漏 3 天進入暖身模式，完成一張就解除', () => {
   const s = fresh();
   for (let i = 0; i < 3; i++) add(s, ctx(E.util.addDays(D, i)));

@@ -45,6 +45,7 @@ const res = await LifeApi.call(action, payload);   // 執行動作
   coins: 135,
   coins_pending: 0,        // 被補考鎖住、還沒入帳的系統幣
   streak: 4,               // 連勝天數
+  streak_hold: 0,          // 大於 0 代表昨天漏了一天，這麼多天的連勝保留中，今天清掉補考就接回去
   crit: true,              // 連勝 ≥ 3 天，經驗值 2 倍中
   crit_at: 3,
   warmup: false,           // 連漏 3 天 → 暖身模式
@@ -74,7 +75,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 
 | action | payload | `result` 重點 |
 |---|---|---|
-| `complete_quest` | `{ id, tier: 'normal'｜'hard'｜'lazy', note }`（note 可空） | `{ xp, coins, coins_locked, coins_released, crit, streak, attr, attr_gain, level_up: {from,to,title}｜null }` |
+| `complete_quest` | `{ id, tier: 'normal'｜'hard'｜'lazy', note }`（note 可空） | `{ xp, coins, coins_locked, coins_released, crit, streak, streak_restored, attr, attr_gain, level_up: {from,to,title}｜null }` |
 | `add_quest` | `{ slot, title, normal, hard, lazy, date?, attr? }` | `{ quest, duplicate }` |
 | `log_metrics` | `{ date?, steps?, sleep_hours?, workout_minutes?, screen_hours_week? }` | `{ row, boss_defeated, xp?, coins?, level_up }` |
 | `import_hevy_csv` | `{ points, lifts, workouts }`（見下） | `{ workouts, days, days_changed, lifts: {bench, row} }` |
@@ -105,8 +106,10 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 1. **角色卡**：等級方框（LV＋數字，這是全站唯一的視覺主角）、稱號、經驗值進度條（「180 / 250」＋「再 70 升級成 破圈行者」）、
    系統幣餘額（coins 圖示，琥珀金）、連勝天數（flame 圖示；`crit` 為 true 時標示「經驗 2 倍中」，否則顯示「再 N 天開始 2 倍」）。
    `coins_pending > 0` 時加一行小字：「有 N 枚被鎖住，清掉補考就入帳」。
+   `streak_hold > 0` 時連勝那格改顯示：「N 天連勝保留中，今天清掉補考就接回去」。
 2. **提醒區**（有才顯示，紅色系）：
-   - `makeup_open`：「昨天整天沒進度，先清 3 分鐘補考」→ 點了跳到任務分頁
+   - `makeup_open`：「昨天整天沒進度，先清 3 分鐘補考」→ 點了跳到任務分頁。
+     `streak_hold > 0` 時補一句「清掉就能保住 N 天連勝」
    - `bedsheet.state === 'overdue'`：「床單已經 N 天沒洗」；`'due'` 用較溫和的提示
    - `warmup`：「連續漏了幾天，今天任務都降成暖身版」（用電光藍，不是紅色，這是鼓勵不是懲罰）
 3. **本週焦點**：唯一主線（`main_quest`，空的時候顯示「這週還沒設主線」＋設定鈕）＋「本週已完成 N 個任務」。
@@ -129,7 +132,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
   大的「完成任務」按鈕。心得空白要能直接送出。
 - 送出成功 → **結算動畫**：`+20 經驗`（電光藍）、`+10 系統幣`（琥珀金）從按鈕位置浮起淡出；
   暴擊時多一個「連勝暴擊 ×2」；`coins_locked` 時改顯示「系統幣先鎖住，清掉補考就入帳」；
-  `coins_released > 0` 顯示「補考完成，發還 N 枚系統幣」；`level_up` 不為 null 時全螢幕升級畫面（新等級＋新稱號，點一下關閉）。
+  `coins_released > 0` 顯示「補考完成，發還 N 枚系統幣」；`streak_restored` 顯示「連勝接回來了，現在 N 天」；`level_up` 不為 null 時全螢幕升級畫面（新等級＋新稱號，點一下關閉）。
 - 已完成的卡片收到下方「今天已完成」，顯示選的版本、拿到的經驗、心得。
 - 沒任務時：「今天還沒有任務。等 AI 排程送來，或自己加一張。」
 - 頁尾一個「自己加一張任務」按鈕（表單：時段、標題、三個版本的做法，`add_quest`）。
@@ -224,6 +227,7 @@ slot 有五種：`makeup`（補考）、`morning`（早起）、`evening`（晚�
 - [ ] 沒填設定時自動進試玩模式，四個分頁都有內容
 - [ ] 任務：三種版本都能完成；心得空白可送出；結算動畫出現；完成後數值即時更新
 - [ ] 晚間任務在 18:30 前顯示鎖住；補考卡只有一個按鈕
+- [ ] `streak_hold > 0` 時主面板與補考卡都有提示，清掉補考後連勝數字接回
 - [ ] 把試玩資料的經驗值推過 250 會出現升級畫面
 - [ ] 商店：幣不夠時不能兌換並顯示差額；兌換成功後餘額減少、次數加一
 - [ ] Hevy CSV：選檔後圖表更新；選錯檔案顯示中文錯誤

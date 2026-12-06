@@ -60,7 +60,7 @@ var LifeEngine = (function () {
       'body', 'radius', 'link', 'order',
       'main_quest', 'last_bedsheet_date',
       'boss_title', 'boss_baseline', 'boss_target', 'boss_current', 'boss_week', 'boss_defeated',
-      'coins_pending', 'miss_streak', 'last_active_date', 'last_rollover_date'
+      'coins_pending', 'miss_streak', 'streak_hold', 'last_active_date', 'last_rollover_date'
     ],
     quests: ['id', 'date', 'slot', 'title', 'normal', 'hard', 'lazy', 'status', 'chosen_tier', 'user_note', 'xp_awarded', 'attr'],
     metrics: ['date', 'steps', 'sleep_hours', 'workout_minutes', 'screen_hours_week', 'bench_kg', 'row_kg'],
@@ -212,7 +212,7 @@ var LifeEngine = (function () {
       body: 0, radius: 0, link: 0, order: 0,
       main_quest: '', last_bedsheet_date: '',
       boss_title: '', boss_baseline: '', boss_target: '', boss_current: '', boss_week: '', boss_defeated: false,
-      coins_pending: 0, miss_streak: 0, last_active_date: '', last_rollover_date: ''
+      coins_pending: 0, miss_streak: 0, streak_hold: 0, last_active_date: '', last_rollover_date: ''
     };
   }
 
@@ -255,7 +255,7 @@ var LifeEngine = (function () {
     Object.keys(d).forEach(function (k) {
       if (!hasValue(s[k])) s[k] = d[k];
     });
-    ['xp', 'coins', 'streak', 'body', 'radius', 'link', 'order', 'coins_pending', 'miss_streak'].forEach(function (k) {
+    ['xp', 'coins', 'streak', 'body', 'radius', 'link', 'order', 'coins_pending', 'miss_streak', 'streak_hold'].forEach(function (k) {
       s[k] = Math.max(0, num(s[k]));
     });
     ['last_bedsheet_date', 'boss_week', 'last_active_date', 'last_rollover_date'].forEach(function (k) {
@@ -364,7 +364,7 @@ var LifeEngine = (function () {
    *  - 昨天以前沒勾的任務直接作廢，不堆到今天
    *  - 昨天有任務卻一個都沒做 → 今天多一張 3 分鐘補考
    *  - 沒清掉補考而被鎖住的系統幣歸零
-   *  - 連勝中斷就歸零
+   *  - 連勝中斷就歸零；但如果只漏了昨天一天，連勝先保留，今天清掉補考就接回去
    *  - 換週時把週 Boss 血量補滿
    *  - 床單滿兩週沒洗就自動開一張洗床單支線
    */
@@ -412,8 +412,13 @@ var LifeEngine = (function () {
     // 昨天沒清補考 → 被鎖住的系統幣作廢
     s.coins_pending = 0;
 
-    // 連勝中斷
-    if (s.last_active_date !== today && s.last_active_date !== yesterday) s.streak = 0;
+    // 連勝中斷。只漏昨天一天的話先保留，今天清掉補考就接回去（補考救連勝）
+    var hold = 0;
+    if (s.last_active_date !== today && s.last_active_date !== yesterday) {
+      if (missedYesterday && s.streak > 0 && s.last_active_date === addDays(today, -2)) hold = s.streak;
+      s.streak = 0;
+    }
+    s.streak_hold = hold;
 
     // 換週：週 Boss 回滿血
     var week = mondayOf(today);
@@ -510,6 +515,13 @@ var LifeEngine = (function () {
       s.streak = (s.last_active_date === addDays(today, -1)) ? s.streak + 1 : 1;
       s.last_active_date = today;
     }
+    // 補考救連勝：清掉補考，昨天漏掉前的連勝接回來，今天照算一天
+    var streakRestored = false;
+    if (q.slot === 'makeup' && s.streak_hold > 0) {
+      s.streak = s.streak_hold + 1;
+      s.streak_hold = 0;
+      streakRestored = true;
+    }
     var crit = s.streak >= CRIT_STREAK;
     var xp = reward.xp * (crit ? 2 : 1);
     var coins = reward.coins;
@@ -548,7 +560,7 @@ var LifeEngine = (function () {
     return {
       id: q.id, tier: tier, xp: xp, coins: coins,
       coins_locked: coinsLocked, coins_released: coinsReleased,
-      crit: crit, streak: s.streak,
+      crit: crit, streak: s.streak, streak_restored: streakRestored,
       attr: attr, attr_gain: reward.attr,
       level_up: levelUp
     };
@@ -914,6 +926,7 @@ var LifeEngine = (function () {
       coins: s.coins,
       coins_pending: s.coins_pending,
       streak: s.streak,
+      streak_hold: s.streak_hold,
       crit: s.streak >= CRIT_STREAK,
       crit_at: CRIT_STREAK,
       warmup: s.miss_streak >= WARMUP_MISSES,
