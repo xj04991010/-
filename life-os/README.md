@@ -1,5 +1,7 @@
 # LIFE OS — 個人現實升級系統
 
+> **第一次看這個資料夾：先看 `START_HERE.md`**（交辦總表：剩下哪些工作、誰做、怎麼交辦、做完長什麼樣）。
+
 把空白時段從演算法拉回現實：早起喝水曬太陽、一三五重訓、北屯探索、不喝酒的線下接觸、定期家務，
 全部做成任務，完成就拿經驗值和系統幣。重訓現場紀錄繼續用 Hevy。
 
@@ -65,6 +67,7 @@ codex               # 在 life-os 資料夾啟動 Codex，它會自動讀 AGENTS
 
 ```
 life-os/
+├─ START_HERE.md           交辦總表（從這裡開始）
 ├─ AGENTS.md               給 AI 開發助手的工作守則
 ├─ firebase.json           Firebase Hosting 設定（把 web/ 放上 Google 免費空間）
 ├─ docs/SPEC.md            全覽：每個畫面、設計、資料庫、設定
