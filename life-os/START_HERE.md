@@ -9,6 +9,7 @@
 
 | 想知道 | 看這份 |
 |---|---|
+| **所有交辦用的提示詞（照順序直接複製貼上）** | **`docs/HANDOFF_PROMPTS.md`** |
 | 整套系統長什麼樣：每個畫面、設計、資料庫、設定 | `docs/SPEC.md` |
 | 做畫面的詳細規格（給 Codex） | `docs/FRONTEND_BRIEF.md` |
 | 每個畫面的設計圖提示詞、製作提示詞、尺寸與 RWD | `docs/SCREEN_PROMPTS.md` |
