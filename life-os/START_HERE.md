@@ -11,6 +11,7 @@
 |---|---|
 | 整套系統長什麼樣：每個畫面、設計、資料庫、設定 | `docs/SPEC.md` |
 | 做畫面的詳細規格（給 Codex） | `docs/FRONTEND_BRIEF.md` |
+| 每個畫面的設計圖提示詞、製作提示詞、尺寸與 RWD | `docs/SCREEN_PROMPTS.md` |
 | 給 AI 助手的守則（Codex 會自動讀） | `AGENTS.md` |
 | 哪些資料自動進來、iPhone 捷徑怎麼設 | `docs/AUTOMATION.md` |
 | 後端部署、API 參考 | `README.md` |
